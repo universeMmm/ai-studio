@@ -9,6 +9,7 @@
 
 import { Sequencer } from '../../../base/common/async.js';
 import { abortable, yieldIndexTask } from './indexCancellation.js';
+import { emptyWorkerMetrics, type IndexWorkerScan } from './indexWorkerScan.js';
 import type { ChunkedCode, CodeSnippet } from './aiTypes.js';
 
 export interface IndexedChunk {
@@ -21,14 +22,29 @@ export interface IndexFileMetadata {
 	size: number;
 	hash: string;
 	embeddingKey: string;
+	language?: string;
+	dimensions?: number;
+	chunkVersion?: string;
+	syntaxFallback?: boolean;
 	/** Complete file text for keyword search; absent in legacy or oversized records. */
 	text?: string;
+}
+
+/** Reuse a scope only while its model identity and file selection remain unchanged. */
+export interface IndexSearchScope {
+	readonly embeddingKey: string;
+	readonly accepts: (file: string) => boolean;
 }
 
 export function isIndexFileMetadata(value: unknown): value is IndexFileMetadata {
 	if (!value || typeof value !== 'object') { return false; }
 	const stamp = value as IndexFileMetadata;
-	return Number.isFinite(stamp.mtime) && Number.isFinite(stamp.size) && typeof stamp.hash === 'string' && typeof stamp.embeddingKey === 'string' && (stamp.text === undefined || typeof stamp.text === 'string');
+	return Number.isFinite(stamp.mtime) && Number.isFinite(stamp.size) && typeof stamp.hash === 'string' && typeof stamp.embeddingKey === 'string'
+		&& (stamp.language === undefined || typeof stamp.language === 'string' && stamp.language.trim().length > 0)
+		&& (stamp.chunkVersion === undefined || typeof stamp.chunkVersion === 'string' && stamp.chunkVersion.length > 0)
+		&& (stamp.syntaxFallback === undefined || typeof stamp.syntaxFallback === 'boolean')
+		&& (stamp.dimensions === undefined || Number.isSafeInteger(stamp.dimensions) && stamp.dimensions > 0)
+		&& (stamp.text === undefined || typeof stamp.text === 'string');
 }
 
 export interface IndexFileRecord {
@@ -70,8 +86,10 @@ export class IndexStore {
 	private closed = false;
 	private closing?: Promise<void>;
 	private revision = 0;
+	private semanticWorker?: IndexWorkerScan;
+	private vectorMs = 0;
 	private textFiles = 0;
-	private neighbors?: { index: NearestNeighbors; entries: IndexedChunk[]; dimension: number };
+	private neighbors?: { index: NearestNeighbors; entries: IndexedChunk[]; dimension: number; scope?: IndexSearchScope };
 
 	constructor(private readonly storage?: IIndexStorage, private Hnsw?: HnswConstructor, private readonly maxBytes = Number.POSITIVE_INFINITY) { }
 
@@ -80,8 +98,9 @@ export class IndexStore {
 		const load = async ({ filePath, entries, metadata }: IndexFileRecord) => {
 			signal?.throwIfAborted();
 			if (this.closed) { return; }
-			const bytes = this.estimateBytes(filePath, entries, metadata);
-			if (accept && !accept({ filePath, entries, metadata })) {
+			const accepted = !accept || accept({ filePath, entries, metadata });
+			const bytes = accepted ? this.estimateBytes(filePath, entries, metadata) : 0;
+			if (!accepted) {
 				await this.storage?.replaceFile(filePath, []);
 			} else if (this.totalBytes + bytes > this.maxBytes) {
 				this.memoryLimited = true;
@@ -139,6 +158,9 @@ export class IndexStore {
 		if (!entries.length && !metadata) { return 0; }
 		// Conservative retained-payload accounting, not a claim about total process RSS.
 		let bytes = 256 + path.length * 2 + (metadata ? 128 + (metadata.hash.length + metadata.embeddingKey.length + (metadata.text?.length ?? 0)) * 2 : 0);
+		if (metadata?.language !== undefined) { bytes += metadata.language.length * 2; }
+		if (metadata?.dimensions !== undefined) { bytes += 8; }
+		if (metadata?.chunkVersion !== undefined) { bytes += metadata.chunkVersion.length * 2 + 8; }
 		for (const { chunk, embedding } of entries) { bytes += embedding.byteLength + 256 + 2 * (chunk.id.length + chunk.content.length + chunk.name.length); }
 		return bytes;
 	}
@@ -192,25 +214,55 @@ export class IndexStore {
 		return matches;
 	}
 
-	async searchSemantic(query: Float32Array, topK: number, signal?: AbortSignal): Promise<Hit[]> {
+	setSemanticWorker(worker: IndexWorkerScan): void {
+		this.semanticWorker?.dispose();
+		if (this.closed) { worker.dispose(); return; }
+		this.semanticWorker = worker;
+	}
+
+	diagnostics() {
+		return { vectorMs: this.vectorMs, ...(this.semanticWorker?.diagnostics() ?? emptyWorkerMetrics()) };
+	}
+
+	async searchSemantic(query: Float32Array, topK: number, signal?: AbortSignal, scope?: IndexSearchScope): Promise<Hit[]> {
 		signal?.throwIfAborted();
 		if (topK <= 0 || query.length === 0) { return []; }
+		const start = performance.now();
+		try { return await this.rank(query, topK, signal, scope); }
+		finally { this.vectorMs += performance.now() - start; }
+	}
+
+	private *scopedFiles(scope: IndexSearchScope, dimensions: number): IterableIterator<IndexedChunk[]> {
+		// Preserve a cancellation checkpoint per file even for a very sparse partition.
+		const skipped: IndexedChunk[] = [];
+		for (const [file, entries] of this.files) {
+			const stamp = this.metadata.get(file);
+			const compatible = stamp && stamp.embeddingKey === scope.embeddingKey && (stamp.dimensions === undefined || stamp.dimensions === dimensions);
+			yield compatible && scope.accepts(file) ? entries : skipped;
+		}
+	}
+
+	private async rank(query: Float32Array, topK: number, signal?: AbortSignal, scope?: IndexSearchScope): Promise<Hit[]> {
+		const revision = this.revision;
+		const current = () => !this.closed && this.revision === revision;
+		// A failed acceleration attempt needs a fresh iterator over the same partition.
+		const files = () => scope ? this.scopedFiles(scope, query.length) : this.files.values();
 		// Building a large native graph here doubles vector memory and blocks cancellation.
 		// Keep this optional accelerator for small indexes; large exact scans stay cooperative.
 		if (this.Hnsw && this.totalChunks <= 2048 && this.totalBytes <= 8 * 1024 * 1024) {
 			try {
-				if (this.neighbors?.dimension !== query.length) {
-					const revision = this.revision;
-					const entries = Array.from(this.files.values()).flat().filter(entry => entry.embedding.length === query.length);
+				if (this.neighbors?.dimension !== query.length || this.neighbors.scope !== scope) {
+					const entries = Array.from(files()).flat().filter(entry => entry.embedding.length === query.length);
+					signal?.throwIfAborted();
 					if (!entries.length) { return []; }
 					const index = new this.Hnsw('cosine', query.length);
 					index.initIndex(entries.length);
 					for (let i = 0; i < entries.length; i++) {
 						if (i % 16 === 0) { await yieldIndexTask(signal); }
-						if (revision !== this.revision || this.closed) { throw new Error('Index changed while constructing accelerator'); }
+						if (!current()) { return []; }
 						index.addPoint(Array.from(entries[i].embedding), i);
 					}
-					this.neighbors = { dimension: query.length, entries, index };
+					this.neighbors = { dimension: query.length, entries, index, scope };
 				}
 				const { entries, index } = this.neighbors;
 				const result = index.searchKnn(Array.from(query), Math.min(topK, entries.length));
@@ -221,15 +273,26 @@ export class IndexStore {
 				this.neighbors = undefined;
 			}
 		}
+		if (this.semanticWorker && this.totalChunks * query.byteLength >= 1024 * 1024) {
+			const ranked = await this.semanticWorker.search(files(), query, topK, current, signal);
+			signal?.throwIfAborted();
+			if (!current()) { return []; }
+			if (ranked) { return ranked.map(({ entry, score }) => this.hit(entry, score)); }
+		}
 		const results: Hit[] = [];
 		const queryNorm = Math.sqrt(query.reduce((sum, value) => sum + value * value, 0));
 		if (!queryNorm) { return []; }
 		let visited = 0;
 		let deadline = performance.now() + 8;
-		for (const chunks of this.files.values()) {
+		for (const chunks of files()) {
+			if (!chunks.length && ++visited % 32 === 0 && performance.now() >= deadline) {
+				await yieldIndexTask(signal);
+				if (!current()) { return []; }
+				deadline = performance.now() + 8;
+			}
 			for (const entry of chunks) {
 				if (++visited % 32 === 0 && performance.now() >= deadline) { await yieldIndexTask(signal); deadline = performance.now() + 8; }
-				if (this.closed) { return []; }
+				if (!current()) { return []; }
 				const vector = entry.embedding;
 				if (vector.length !== query.length) { continue; }
 				let dot = 0;
@@ -266,6 +329,7 @@ export class IndexStore {
 	close(): Promise<void> {
 		if (this.closing) { return this.closing; }
 		this.closed = true;
+		this.semanticWorker?.dispose();
 		this.closing = this.writes.queue(async () => {
 			this.files.clear();
 			this.metadata.clear();

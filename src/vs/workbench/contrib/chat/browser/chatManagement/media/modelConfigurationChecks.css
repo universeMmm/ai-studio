@@ -1,0 +1,34 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.model-configuration-check-result {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	column-gap: 10px;
+	padding-block: 6px;
+}
+
+.model-configuration-check-result + .model-configuration-check-result {
+	border-top: 1px solid var(--vscode-widget-border, color-mix(in srgb, var(--vscode-foreground) 12%, transparent));
+}
+
+.model-configuration-check-result .check-name {
+	color: var(--vscode-foreground);
+	font-weight: 500;
+}
+
+.model-configuration-check-result .check-target {
+	unicode-bidi: isolate;
+	overflow-wrap: anywhere;
+}
+
+.model-configuration-check-result time { font-variant-numeric: tabular-nums; }
+.model-configuration-check-result .check-detail { grid-column: 1 / -1; }
+.model-configuration-check-result[data-state="failed"] .check-detail { color: var(--vscode-errorForeground); }
+
+@container (max-width: 746px) {
+	.model-configuration-check-result { grid-template-columns: minmax(0, 1fr) auto; }
+	.model-configuration-check-result .check-target { grid-row: 2; grid-column: 1 / -1; }
+}

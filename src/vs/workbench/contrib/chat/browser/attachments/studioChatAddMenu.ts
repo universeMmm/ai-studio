@@ -17,6 +17,7 @@ import { IInstantiationService, ServicesAccessor } from '../../../../../platform
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IChatWidget } from '../chat.js';
 import { getStudioChatAddCapabilities, IStudioChatAddCapability } from './studioChatAddCapabilities.js';
+import { pickStudioSessionExcerpt } from './studioSessionExcerptPicker.js';
 import '../widget/media/studioChatAddMenu.css';
 
 const openMenus = new WeakMap<HTMLElement, () => void>();
@@ -97,6 +98,12 @@ export async function showStudioChatAddMenu(accessor: ServicesAccessor, widget: 
 				},
 			}),
 			item({ id: 'studio.chat.searchFiles', label: localize('studio.add.search', '搜索项目文件'), description: localize('studio.add.search.description', '查找文件、符号和更多上下文'), icon: Codicon.search, run: searchFiles }),
+			item({
+				id: 'studio.chat.add.excerpt', icon: Codicon.comment,
+				label: localize('studio.add.excerpt', '引入旧会话'),
+				description: localize('studio.add.excerpt.description', '选取一段对话，或引用整个会话'),
+				run: () => instantiation.invokeFunction(pickStudioSessionExcerpt, widget, isCurrent),
+			}),
 			{ kind: ActionListItemKind.Header, label: localize('studio.add.skills', '技能') },
 			...capabilities.filter(action => action.section === 'skills').map(item),
 			{ kind: ActionListItemKind.Header, label: localize('studio.add.connections', '连接') },
@@ -122,13 +129,13 @@ export async function showStudioChatAddMenu(accessor: ServicesAccessor, widget: 
 				dispose();
 				if (restoreFocus && isCurrent()) { anchor()?.focus(); }
 			},
-		}, { x: rect.left, y: rect.top - 8, width: rect.width, height: 1 }, undefined, [], {
+		}, { x: Math.floor(rect.left), y: Math.floor(rect.top) - 8, width: rect.width, height: 1 }, undefined, [], {
 			getWidgetAriaLabel: () => localize('studio.add.menu', '添加附件、技能和插件'),
 			getWidgetRole: () => 'menu',
 			getRole: entry => entry.kind === ActionListItemKind.Action ? 'menuitem' : 'separator',
 			getAriaLabel: entry => entry.label ?? '',
 		}, {
-			anchorPosition: AnchorPosition.ABOVE,
+			anchorPosition: AnchorPosition.ABOVE, viewportTopInset: 52,
 			minWidth: width, maxWidth: width, actionItemHeight: 36,
 			inlineDescription: true, reserveSubmenuSpace: false, hideDefaultKeybindingTooltip: true,
 		});

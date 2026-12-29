@@ -4,8 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Barrier } from '../../../../../base/common/async.js';
 import { bufferToStream, VSBuffer, VSBufferReadableStream } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Mimes } from '../../../../../base/common/mime.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -18,11 +20,13 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NotebookTextModel } from '../../common/model/notebookTextModel.js';
-import { CellKind, IOutputDto, NotebookData, NotebookSetting, TransientOptions } from '../../common/notebookCommon.js';
+import { CellEditType, CellKind, IOutputDto, NotebookData, NotebookSetting, TransientOptions } from '../../common/notebookCommon.js';
 import { NotebookFileWorkingCopyModel } from '../../common/notebookEditorModel.js';
 import { INotebookSerializer, INotebookService, SimpleNotebookProviderInfo } from '../../common/notebookService.js';
 import { setupInstantiationService } from './testNotebookEditor.js';
 import { SnapshotContext } from '../../../../services/workingCopy/common/fileWorkingCopy.js';
+import { StoredFileWorkingCopy } from '../../../../services/workingCopy/common/storedFileWorkingCopy.js';
+import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 
 suite('NotebookFileWorkingCopyModel', function () {
 
@@ -42,6 +46,58 @@ suite('NotebookFileWorkingCopyModel', function () {
 		disposables = new DisposableStore();
 		instantiationService = setupInstantiationService(disposables);
 	});
+
+	for (const operation of ['reload', 'forced revert', 'dirty revert', 'revert during file read'] as const) {
+		test(`${operation} preserves an edit made while loading a notebook`, async () => {
+			const cell = (source: string) => ({ cellKind: CellKind.Code, language: 'python', mime: undefined, source, outputs: [] });
+			const options: TransientOptions = { transientOutputs: false, transientCellMetadata: {}, transientDocumentMetadata: {}, cellContentMetadata: {} };
+			const notebook = instantiationService.createInstance(NotebookTextModel, 'notebook', URI.file('test.ipynb'), [cell('initial')], {}, options);
+			const started = new Barrier();
+			const resume = new Barrier();
+			const serializer = new class extends mock<INotebookSerializer>() {
+				override options = options;
+				override async dataToNotebook(): Promise<NotebookData> {
+					started.open();
+					await resume.wait();
+					return { cells: [cell('from disk')], metadata: {} };
+				}
+			};
+			const model = new NotebookFileWorkingCopyModel(notebook, mockNotebookService(notebook, serializer), configurationService, telemetryService, instantiationService.get(ILogService));
+			const services = workbenchInstantiationService(undefined, disposables);
+			const copy: StoredFileWorkingCopy<NotebookFileWorkingCopyModel> = disposables.add(services.createInstance(
+				StoredFileWorkingCopy<NotebookFileWorkingCopyModel>, 'notebook', notebook.uri, 'test.ipynb', { createModel: async () => model }, options => copy.resolve(options)
+			));
+			await copy.resolve();
+			const edit = (source: string) => notebook.applyEdits([{ editType: CellEditType.Replace, index: 0, count: 1, cells: [cell(source)] }], true, undefined, () => undefined, undefined, true);
+			if (operation === 'dirty revert') {
+				edit('previous draft');
+			}
+			const originalStat = copy.lastResolvedFileStat;
+			let resolved = 0;
+			let reverted = 0;
+			disposables.add(copy.onDidResolve(() => resolved++));
+			disposables.add(copy.onDidRevert(() => reverted++));
+			const loading = operation === 'reload' ? copy.resolve({ forceReadFromFile: true }) : copy.revert({ force: operation !== 'dirty revert' });
+			if (operation !== 'revert during file read') {
+				await started.wait();
+			}
+			edit('user edit');
+			resume.open();
+			assert.ok(await loading.then(() => false, isCancellationError));
+			assert.strictEqual(notebook.cells[0].getValue(), 'user edit');
+			assert.strictEqual(copy.isDirty(), true);
+			assert.strictEqual(copy.lastResolvedFileStat, originalStat);
+			assert.strictEqual(resolved, 0);
+			assert.strictEqual(reverted, 0);
+
+			// A second attempt with no concurrent edit must still apply the disk contents.
+			await copy.revert();
+			assert.strictEqual(notebook.cells[0].getValue(), 'from disk');
+			assert.strictEqual(copy.isDirty(), false);
+			assert.strictEqual(resolved, 1);
+			assert.strictEqual(reverted, 1);
+		});
+	}
 
 	test('no transient output is send to serializer', async function () {
 

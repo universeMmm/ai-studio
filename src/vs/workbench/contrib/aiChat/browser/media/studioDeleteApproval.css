@@ -1,0 +1,125 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.studio-delete-approval {
+	--studio-delete-danger: color-mix(in srgb, var(--vscode-errorForeground) 65%, var(--studio-ink, var(--vscode-foreground)));
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 10px;
+	margin-block: 6px;
+	padding: 12px 14px;
+	border: 1px solid var(--vscode-contrastBorder, var(--studio-composer-border, var(--vscode-widget-border)));
+	border-radius: 12px;
+	color: var(--studio-composer-text, var(--vscode-foreground));
+	background: var(--studio-canvas, var(--vscode-editor-background));
+	font-size: var(--studio-body-size, 13px);
+	line-height: 1.55;
+}
+
+.studio-delete-heading,
+.studio-delete-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.studio-delete-approval .studio-delete-heading .codicon {
+	color: var(--studio-delete-danger);
+}
+
+.studio-delete-details {
+	max-height: min(30vh, 220px);
+	overflow-y: auto;
+	user-select: text;
+}
+
+.studio-delete-details dl {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 4px 12px;
+	margin: 0;
+}
+
+.studio-delete-details dt {
+	color: var(--studio-composer-muted, var(--vscode-descriptionForeground));
+}
+
+.studio-delete-details dd {
+	margin: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	unicode-bidi: isolate;
+}
+
+.studio-delete-path,
+.studio-delete-root {
+	font-family: var(--monaco-monospace-font);
+	font-size: var(--studio-caption-size, 12px);
+}
+
+.studio-delete-details p {
+	margin: 8px 0 0;
+}
+
+.studio-delete-actions button {
+	font: inherit;
+	min-height: 30px;
+	padding-inline: 12px;
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--studio-row-radius, 6px);
+	cursor: pointer;
+}
+
+.studio-delete-actions .studio-delete-reject {
+	color: var(--vscode-button-foreground);
+	background: var(--vscode-button-background);
+}
+
+.studio-delete-actions .studio-delete-reject:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.studio-delete-actions .studio-delete-confirm {
+	color: var(--studio-delete-danger);
+	background: transparent;
+	border-color: var(--vscode-contrastBorder, currentColor);
+}
+
+.studio-delete-actions .studio-delete-confirm:hover {
+	background: var(--studio-composer-hover, var(--vscode-toolbar-hoverBackground));
+}
+
+.studio-delete-actions button:focus-visible {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.studio-rule-approval .studio-rule-before {
+	color: var(--studio-composer-muted, var(--vscode-descriptionForeground));
+}
+
+.studio-rule-save {
+	--studio-delete-danger: var(--vscode-textLink-foreground);
+}
+
+.studio-rule-save .studio-delete-actions .studio-delete-reject {
+	color: var(--vscode-foreground);
+	background: transparent;
+}
+
+.studio-rule-save .studio-delete-actions .studio-delete-reject:hover {
+	background: var(--studio-composer-hover, var(--vscode-toolbar-hoverBackground));
+}
+
+.studio-rule-save .studio-delete-actions .studio-delete-confirm {
+	color: var(--vscode-button-foreground);
+	background: var(--vscode-button-background);
+	border-color: var(--vscode-contrastBorder, transparent);
+}
+
+.studio-rule-save .studio-delete-actions .studio-delete-confirm:hover {
+	background: var(--vscode-button-hoverBackground);
+}

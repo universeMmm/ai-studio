@@ -16,6 +16,8 @@ import { equalsIgnoreCase } from '../../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { Command } from '../../../../../editor/common/languages.js';
+import type { InputSource } from '../../../../../platform/ai/common/inputRecord.js';
+import type { StudioSlashSelection } from '../../../../../platform/ai/common/slashSelection.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
@@ -135,6 +137,18 @@ export type UserSelectedTools = Record<string, boolean>;
 
 
 export interface IChatAgentRequest {
+	/** Single-use host receipt. Never persisted in history or issued by a replay. */
+	studioTeamSubmission?: object;
+	/** The local agent rechecks this selection before expanding the current user message. */
+	studioSlash?: StudioSlashSelection;
+	/** Checked again after asynchronous activation, when the original request is no longer in history. */
+	studioReplayProvider?: string;
+	/** Original PDF page receipts checked again after reading the files on a native retry. */
+	studioPdfReplay?: readonly InputSource[];
+	/** A fresh, explicitly confirmed local AI Studio attempt. Never re-run a tool from history. */
+	studioRetry?: { readonly sourceRequestId: string; readonly expected: readonly InputSource[] };
+	/** Opaque foreground research handle. Its input stays in the originating host. */
+	studioDelegationRetry?: { readonly sourceRequestId: string; readonly id: string };
 	sessionResource: URI;
 	requestId: string;
 	agentId: string;

@@ -25,12 +25,17 @@ import { IWorkbenchThemeService } from '../../../services/themes/common/workbenc
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { isDark } from '../../../../platform/theme/common/theme.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
-import { isStudioAdvancedMode, STUDIO_ADVANCED_MODE_CONFIG } from '../../../common/studioMode.js';
+import { isStudioAdvancedMode, STUDIO_ADVANCED_MODE_CONFIG, STUDIO_SINGLE_PANE_WIDTH } from '../../../common/studioMode.js';
 import { ViewContainerLocation } from '../../../common/views.js';
 import { IPaneCompositePartService } from '../../../services/panecomposite/browser/panecomposite.js';
 import { studioSessionsContainerId } from '../../aiChat/browser/studioSessions.js';
 
 const advancedLayoutStorageKey = 'studio.advancedLayout.v1';
+const navigationWidthKey = 'studio.layout.navigationWidth';
+const compactInspectorKey = 'studio.layout.automaticInspector';
+const defaultNavigationWidth = 340;
+// The 52px rail, row padding, brand and search control must fit together.
+const readableNavigationWidth = 224;
 const basicModeOverrides: ReadonlyArray<readonly [string, unknown]> = [
 	['workbench.activityBar.location', 'hidden'],
 	['workbench.statusBar.visible', false],
@@ -70,10 +75,15 @@ class StudioWorkspace extends Disposable implements IWorkbenchContribution {
 	private appliedAdvancedMode: boolean | undefined;
 	private modeChanges: Promise<void> = Promise.resolve();
 	private themeChange: Promise<void> | undefined;
-	private responsiveSidebarNarrow = false;
+	private responsiveSidebarNarrow: boolean | undefined;
 	private responsiveSidebarAutoHidden = false;
+	private wideSidebarWidth: number | undefined;
+	private wideAuxiliaryWidth: number | undefined;
+	private restoreInspectorWidth = false;
 	private responsiveSidebarUpdating = false;
 	private responsiveSidebarScheduled = false;
+	private compactInspector = false;
+	private lastSidePane = Parts.AUXILIARYBAR_PART;
 
 	constructor(
 		@IEditorGroupsService private readonly groups: IEditorGroupsService,
@@ -110,45 +120,95 @@ class StudioWorkspace extends Disposable implements IWorkbenchContribution {
 			if (!isStudioAdvancedMode(configuration)) { this.simplifyEditorActions(part); }
 		}));
 		this._register(layout.onDidLayoutMainContainer(() => this.scheduleResponsiveSidebar()));
+		this._register(panes.onDidPaneCompositeOpen(event => {
+			if (event.viewContainerLocation === ViewContainerLocation.AuxiliaryBar) { this.scheduleResponsiveSidebar(); }
+		}));
+		this._register(dom.addDisposableListener(layout.mainContainer, 'focusin', (event: FocusEvent) => {
+			if (this.appliedAdvancedMode !== false || this.responsiveSidebarUpdating || this.layout.mainContainerDimension.width >= STUDIO_SINGLE_PANE_WIDTH) { return; }
+			// A session selection, F6 or a direct editor command should bring the
+			// conversation back without destroying or recreating the editor.
+			const editor = dom.isHTMLElement(event.target) && event.target.closest('.part.editor:not(.modal-editor-part)');
+			if (editor && layout.isVisible(Parts.SIDEBAR_PART)) {
+				// Closing a view temporarily focuses the editor before its opener.
+				queueMicrotask(() => {
+					if (!this._store.isDisposed && dom.isAncestorOfActiveElement(editor) && layout.isVisible(Parts.SIDEBAR_PART)) {
+						layout.setPartHidden(true, Parts.SIDEBAR_PART);
+					}
+				});
+			}
+		}));
+		this._register(this.storage.onWillSaveState(() => {
+			// Maximization is persisted by the grid. Remember whether Studio
+			// requested it so a restart on a larger display can undo only our own.
+			this.storage.store(compactInspectorKey, this.compactInspector && layout.isAuxiliaryBarMaximized(), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			// The workbench grid may save the compressed width on a narrow exit.
+			if (this.wideSidebarWidth) {
+				this.storage.store(navigationWidthKey, this.wideSidebarWidth, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			}
+		}));
 		this._register(layout.onDidChangePartVisibility(event => {
-			if (event.partId === Parts.SIDEBAR_PART && !this.responsiveSidebarUpdating && !event.visible) {
-				// A later explicit hide belongs to the user, not to the resize rule.
+			if (event.partId === Parts.AUXILIARYBAR_PART && !event.visible) { this.compactInspector = false; }
+			if (event.visible && !this.responsiveSidebarUpdating && (event.partId === Parts.SIDEBAR_PART || event.partId === Parts.AUXILIARYBAR_PART)) {
+				this.lastSidePane = event.partId;
+			}
+			if (event.partId === Parts.SIDEBAR_PART && !this.responsiveSidebarUpdating) {
+				// A later explicit visibility change belongs to the user.
 				this.responsiveSidebarAutoHidden = false;
 			}
 		}));
 		this.modeChanges = Promise.all([groups.whenRestored, layout.whenRestored]).then(() => this.updateMode());
 		this._register(configuration.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration(STUDIO_ADVANCED_MODE_CONFIG)) {
+			// A profile refresh (including opening a second workspace) can
+			// reconstruct configuration and discard window-local memory values.
+			const lostOverrides = event.source !== ConfigurationTarget.MEMORY && this.appliedAdvancedMode === false
+				&& basicModeOverrides.some(([key, value]) => configuration.inspect(key).memoryValue !== value);
+			if (lostOverrides || event.affectsConfiguration(STUDIO_ADVANCED_MODE_CONFIG)) {
 				this.modeChanges = this.modeChanges.catch(onUnexpectedError).then(() => this.updateMode());
 				void this.modeChanges.catch(onUnexpectedError);
 			}
 		}));
 		void this.modeChanges.then(async () => {
-			// Give the redesigned navigation a compact starting width once, then preserve
-			// the user's subsequent splitter adjustments in the normal workbench layout.
-			if (!isStudioAdvancedMode(configuration) && !storage.getBoolean('studio.layout.v4', StorageScope.WORKSPACE, false) && layout.mainContainer.clientWidth >= 1000) {
-				const size = layout.getSize(Parts.SIDEBAR_PART);
-				layout.setSize(Parts.SIDEBAR_PART, { width: 340, height: size.height });
-				this.syncTitlebarSidebarWidth();
-				storage.store('studio.layout.v4', true, StorageScope.WORKSPACE, StorageTarget.MACHINE);
-			}
 			if (configuration.getValue('workbench.startupEditor') === 'agentWorkspace' && !editors.count) {
 				await commands.executeCommand('ai.chat.open');
 			}
 		}).catch(onUnexpectedError);
 	}
 
+	private async applyBasicOverrides(): Promise<void> {
+		for (const [key, value] of basicModeOverrides) {
+			if (this._store.isDisposed || isStudioAdvancedMode(this.configuration)) { return; }
+			const current = this.configuration.inspect(key).memoryValue;
+			if (!this.previousMemoryValues.has(key)) { this.previousMemoryValues.set(key, current); }
+			if (current !== value) { await this.configuration.updateValue(key, value, ConfigurationTarget.MEMORY); }
+		}
+	}
+
 	private async updateMode(): Promise<void> {
 		if (this._store.isDisposed) { return; }
 		const advanced = isStudioAdvancedMode(this.configuration);
-		if (advanced === this.appliedAdvancedMode) { return; }
-		this.responsiveSidebarNarrow = false;
+		if (advanced === this.appliedAdvancedMode) {
+			// Preserve the user's active pane, panel state and splitter position.
+			if (!advanced) { await this.applyBasicOverrides(); }
+			return;
+		}
+		if (this.appliedAdvancedMode === undefined && this.storage.getBoolean(compactInspectorKey, StorageScope.WORKSPACE, false)) {
+			this.layout.setAuxiliaryBarMaximized(false);
+			this.storage.remove(compactInspectorKey, StorageScope.WORKSPACE);
+		}
+		this.responsiveSidebarNarrow = undefined;
 		this.responsiveSidebarAutoHidden = false;
+		this.wideSidebarWidth = undefined;
+		this.wideAuxiliaryWidth = undefined;
+		this.restoreInspectorWidth = false;
 		for (const container of this.layout.containers) {
 			container.classList.toggle('studio-basic', !advanced);
 			container.classList.toggle('studio-advanced', advanced);
 		}
 		if (advanced) {
+			if (this.compactInspector) {
+				this.compactInspector = false;
+				this.layout.setAuxiliaryBarMaximized(false);
+			}
 			for (const [key, value] of this.previousMemoryValues) {
 				await this.configuration.updateValue(key, value, ConfigurationTarget.MEMORY);
 			}
@@ -169,12 +229,7 @@ class StudioWorkspace extends Disposable implements IWorkbenchContribution {
 				};
 				this.storage.store(advancedLayoutStorageKey, snapshot, StorageScope.WORKSPACE, StorageTarget.MACHINE);
 			}
-			for (const [key, value] of basicModeOverrides) {
-				if (!this.previousMemoryValues.has(key)) {
-					this.previousMemoryValues.set(key, this.configuration.inspect(key).memoryValue);
-				}
-				await this.configuration.updateValue(key, value, ConfigurationTarget.MEMORY);
-			}
+			await this.applyBasicOverrides();
 			for (const part of this.groups.parts) { this.simplifyEditorActions(part); }
 			// Hiding a panel preserves terminal processes, output, and editor inputs.
 			this.layout.setPartHidden(true, Parts.PANEL_PART);
@@ -199,6 +254,13 @@ class StudioWorkspace extends Disposable implements IWorkbenchContribution {
 		if (width <= 0) { return; }
 		this.responsiveSidebarUpdating = true;
 		try {
+			const auxiliary = this.panes.getActivePaneComposite(ViewContainerLocation.AuxiliaryBar);
+			const inspecting = auxiliary?.getId() === 'workbench.view.aiStudio.inspector';
+			if (inspecting && width < STUDIO_SINGLE_PANE_WIDTH) { this.restoreInspectorWidth = true; }
+			if ((width >= STUDIO_SINGLE_PANE_WIDTH || !inspecting) && this.compactInspector) {
+				this.compactInspector = false;
+				this.layout.setAuxiliaryBarMaximized(false);
+			}
 			if (width < 760 && !this.responsiveSidebarNarrow) {
 				// Collapse once on entry. Opening the sidebar manually while narrow is
 				// allowed, and ordinary layout events must not close it again.
@@ -206,17 +268,54 @@ class StudioWorkspace extends Disposable implements IWorkbenchContribution {
 				this.responsiveSidebarAutoHidden = this.layout.isVisible(Parts.SIDEBAR_PART);
 				if (this.responsiveSidebarAutoHidden) { this.layout.setPartHidden(true, Parts.SIDEBAR_PART); }
 			} else if (width >= 900) {
+				const enteringWide = this.responsiveSidebarNarrow !== false;
 				const restoreSidebar = this.responsiveSidebarAutoHidden;
 				this.responsiveSidebarNarrow = false;
 				this.responsiveSidebarAutoHidden = false;
-				if (restoreSidebar) { this.layout.setPartHidden(false, Parts.SIDEBAR_PART); }
-				// A profile first opened in a narrow window receives the same initial
-				// width once enough space is available. Subsequent manual widths persist.
-				if (!this.storage.getBoolean('studio.layout.v4', StorageScope.WORKSPACE, false)) {
-					this.layout.setSize(Parts.SIDEBAR_PART, { width: 340, height: this.layout.getSize(Parts.SIDEBAR_PART).height });
-					this.syncTitlebarSidebarWidth();
-					this.storage.store('studio.layout.v4', true, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+				if (restoreSidebar) {
+					this.layout.setPartHidden(false, Parts.SIDEBAR_PART);
 				}
+				const size = this.layout.getSize(Parts.SIDEBAR_PART);
+				if (!this.storage.getBoolean('studio.layout.v4', StorageScope.WORKSPACE, false)) {
+					this.layout.setSize(Parts.SIDEBAR_PART, { ...size, width: defaultNavigationWidth });
+					this.storage.store('studio.layout.v4', true, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+				} else if (enteringWide && this.layout.isVisible(Parts.SIDEBAR_PART)) {
+					// Repair a compressed cold start once. Leave manual sash changes
+					// alone during ordinary wide layouts, including inspector toggles.
+					const saved = this.storage.getNumber(navigationWidthKey, StorageScope.WORKSPACE);
+					const preferred = this.wideSidebarWidth ?? (saved && saved >= readableNavigationWidth && saved < width ? saved : undefined);
+					const fallback = size.width < readableNavigationWidth ? defaultNavigationWidth : size.width;
+					const target = restoreSidebar || size.width < readableNavigationWidth ? preferred ?? fallback : size.width;
+					if (target !== size.width) { this.layout.setSize(Parts.SIDEBAR_PART, { ...size, width: target }); }
+				}
+				if (this.restoreInspectorWidth && inspecting && this.layout.isVisible(Parts.AUXILIARYBAR_PART)) {
+					// Opening review for the first time at high zoom can leave the
+					// grid at its 170px minimum. Prefer the last actual wide size.
+					const current = this.layout.getSize(Parts.AUXILIARYBAR_PART);
+					const preferred = this.wideAuxiliaryWidth ?? auxiliary.getOptimalWidth();
+					this.restoreInspectorWidth = false;
+					if (preferred && preferred !== current.width) {
+						this.layout.setSize(Parts.AUXILIARYBAR_PART, { ...current, width: preferred });
+					}
+				} else if (restoreSidebar && this.wideAuxiliaryWidth && this.layout.isVisible(Parts.AUXILIARYBAR_PART)) {
+					this.layout.setSize(Parts.AUXILIARYBAR_PART, { ...this.layout.getSize(Parts.AUXILIARYBAR_PART), width: this.wideAuxiliaryWidth });
+				}
+				this.syncTitlebarSidebarWidth();
+			}
+
+			// Activating another pane can itself undo maximization. Respect the
+			// switch instead of immediately covering the user's new destination.
+			if (this.compactInspector && !this.layout.isAuxiliaryBarMaximized()) {
+				this.compactInspector = false;
+				if (this.layout.isVisible(Parts.AUXILIARYBAR_PART)) { this.layout.setPartHidden(true, Parts.AUXILIARYBAR_PART); }
+				if (this.layout.isVisible(Parts.SIDEBAR_PART)) { this.layout.focusPart(Parts.SIDEBAR_PART); }
+			} else if (inspecting && width < STUDIO_SINGLE_PANE_WIDTH && this.layout.isVisible(Parts.AUXILIARYBAR_PART) && !this.layout.isAuxiliaryBarMaximized()) {
+				this.compactInspector = this.layout.setAuxiliaryBarMaximized(true);
+			}
+			// Two 170px panes would leave less than a 300px composer.
+			if (inspecting && width >= STUDIO_SINGLE_PANE_WIDTH && width < STUDIO_SINGLE_PANE_WIDTH + 170
+				&& this.layout.isVisible(Parts.SIDEBAR_PART) && this.layout.isVisible(Parts.AUXILIARYBAR_PART)) {
+				this.layout.setPartHidden(true, this.lastSidePane === Parts.SIDEBAR_PART ? Parts.AUXILIARYBAR_PART : Parts.SIDEBAR_PART);
 			}
 		} finally {
 			this.responsiveSidebarUpdating = false;
@@ -258,6 +357,12 @@ class StudioWorkspace extends Disposable implements IWorkbenchContribution {
 	private syncTitlebarSidebarWidth(): void {
 		if (this._store.isDisposed) { return; }
 		const width = this.layout.isVisible(Parts.SIDEBAR_PART) ? this.layout.getSize(Parts.SIDEBAR_PART).width : 0;
+		if (width && this.appliedAdvancedMode === false && this.responsiveSidebarNarrow === false && this.layout.mainContainerDimension.width >= 900) {
+			if (width >= readableNavigationWidth) { this.wideSidebarWidth = width; }
+			if (!this.restoreInspectorWidth && this.layout.isVisible(Parts.AUXILIARYBAR_PART) && !this.layout.isAuxiliaryBarMaximized()) {
+				this.wideAuxiliaryWidth = this.layout.getSize(Parts.AUXILIARYBAR_PART).width;
+			}
+		}
 		const value = `${width}px`;
 		for (const container of this.containerDisposables.keys()) {
 			if (container.style.getPropertyValue('--studio-sidebar-width') !== value) {
@@ -285,13 +390,14 @@ class StudioWorkspace extends Disposable implements IWorkbenchContribution {
 		this.syncTitlebarSidebarWidth();
 		disposables.add(layout.onDidLayoutContainer(scheduleSidebarWidthSync));
 		disposables.add(layout.onDidChangePartVisibility(scheduleSidebarWidthSync));
-		// Grid resizing (including a sash drag or setSize) does not emit a window
-		// layout event. Observe the real sidebar so the header follows those changes
-		// too. The callback only updates titlebar CSS, never the observed sidebar.
-		const sidebar = layout.getContainer(dom.getWindow(layout.mainContainer), Parts.SIDEBAR_PART);
-		if (sidebar) {
-			const observer = disposables.add(new dom.DisposableResizeObserver('StudioWorkspace.sidebarWidth', scheduleSidebarWidthSync, dom.getWindow(sidebar)));
-			disposables.add(observer.observe(sidebar));
+		// Sash drags do not emit window layout events. Keep both preferred widths
+		// and the titlebar in sync without resizing either pane in the observer.
+		for (const part of [Parts.SIDEBAR_PART, Parts.AUXILIARYBAR_PART]) {
+			const pane = layout.getContainer(dom.getWindow(layout.mainContainer), part);
+			if (pane) {
+				const observer = disposables.add(new dom.DisposableResizeObserver('StudioWorkspace.sidebarWidth', scheduleSidebarWidthSync, dom.getWindow(pane)));
+				disposables.add(observer.observe(pane));
+			}
 		}
 		const group = dom.$('div.studio-theme-switch');
 		// One stable action button: the icon shows the current theme and its name

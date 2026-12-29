@@ -14,7 +14,9 @@ import { join } from 'node:path';
 import { VSBuffer } from '../../../src/vs/base/common/buffer.js';
 import { URI } from '../../../src/vs/base/common/uri.js';
 import { upcastDeepPartial, upcastPartial } from '../../../src/vs/base/test/common/mock.js';
+import { testFileEdits } from './helpers/testMocks.js';
 import { ToolExecutor } from '../../../src/vs/platform/ai/browser/toolExecutor.js';
+import type { IConfigurationService } from '../../../src/vs/platform/configuration/common/configuration.js';
 import { FileService } from '../../../src/vs/platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../src/vs/platform/files/common/inMemoryFilesystemProvider.js';
 import { DiskFileSystemProvider } from '../../../src/vs/platform/files/node/diskFileSystemProvider.js';
@@ -48,8 +50,8 @@ suite('Agent workspace edit review', () => {
 		await files.createFolder(root);
 		store = new DiffStore(files, log);
 		await store.initialize(root.fsPath);
-		review = new DiffApplyController(store, upcastPartial({ isDirty: () => dirty }), files, workspace);
-		tool = new ToolExecutor(files, log, store, upcastPartial({}), upcastPartial({}), workspace, upcastPartial({ getValue: () => undefined, inspect: () => ({}) }),
+		review = new DiffApplyController(store, upcastPartial<ConstructorParameters<typeof DiffApplyController>[1]>({ isDirty: () => dirty }), files, workspace, testFileEdits);
+		tool = new ToolExecutor(files, log, store, upcastPartial({}), upcastPartial({}), workspace, upcastPartial<IConfigurationService>({ inspect: () => ({}) }),
 			undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { sessionId: 'chat-A', requestId: 'turn-A' });
 	});
 	teardown(async () => { await store.whenSaved(); review.dispose(); store.dispose(); files.dispose(); disk.dispose(); });
@@ -68,6 +70,34 @@ suite('Agent workspace edit review', () => {
 			assert.equal(restored.getAllAppliedHunks().length, 0);
 			assert.equal((await files.readFile(target)).value.toString(), 'keep me');
 		} finally { restored.dispose(); }
+	});
+
+	test('an artifact callback gets the complete edited file, and a storage failure cannot roll back the committed edit', async () => {
+		const path = URI.joinPath(root, 'report.md');
+		await files.createFile(path, VSBuffer.fromString('prefix old suffix\r\nsecond line\r\n'));
+		const observed: string[][] = [];
+		const executor = new ToolExecutor(files, log, store, upcastPartial({}), upcastPartial({}), workspace, upcastPartial<IConfigurationService>({ inspect: () => ({}) }),
+			undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
+				sessionId: 'chat-A', requestId: 'turn-A', artifacts: {
+					async image() { return assert.fail('unexpected image'); },
+					async file(callId, hunk, source, data) {
+						observed.push([callId, hunk.id, hunk.modifiedText, source, data.toString()]);
+						throw new Error('archive unavailable');
+					},
+				},
+			});
+		try {
+			const result = await executor.executeCall('edit_file', { path: path.fsPath, old_string: 'old', new_string: 'new' }, undefined, undefined, 'edit');
+			const expected = 'prefix new suffix\r\nsecond line\r\n';
+			assert.equal(result.outcome, 'success');
+			assert.ok(result.artifactIssue);
+			assert.deepEqual(observed, [['edit', store.groups[0].hunks[0].id, 'new', 'edit', expected]]);
+			assert.equal((await files.readFile(path)).value.toString(), expected);
+			assert.equal(store.groups[0].hunks[0].status, 'applied');
+			const failed = await executor.executeCall('edit_file', { path: path.fsPath, old_string: 'not present', new_string: 'other' }, undefined, undefined, 'invalid');
+			assert.equal(failed.outcome, 'error');
+			assert.equal(observed.length, 1);
+		} finally { executor.dispose(); }
 	});
 
 	test('undo preserves the surrounding line, including its terminator', async () => {
@@ -146,8 +176,8 @@ suite('Agent review through real workspace aliases', () => {
 		await store.initialize(alias.fsPath);
 		const workspace = upcastDeepPartial<IWorkspaceContextService>({ getWorkspace: () => ({ folders: [{ uri: alias }] }) });
 		dirtyResource = undefined;
-		review = new DiffApplyController(store, upcastPartial({ isDirty: (uri: URI) => uri.toString() === dirtyResource }), files, workspace);
-		tool = new ToolExecutor(files, log, store, upcastPartial({}), upcastPartial({}), workspace, upcastPartial({ getValue: () => undefined, inspect: () => ({}) }));
+		review = new DiffApplyController(store, upcastPartial<ConstructorParameters<typeof DiffApplyController>[1]>({ isDirty: (uri: URI) => uri.toString() === dirtyResource }), files, workspace, testFileEdits);
+		tool = new ToolExecutor(files, log, store, upcastPartial({}), upcastPartial({}), workspace, upcastPartial<IConfigurationService>({ inspect: () => ({}) }));
 	});
 	teardown(async () => {
 		await store.whenSaved();

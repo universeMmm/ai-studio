@@ -1,0 +1,101 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.studio-workspace-models-panel,
+.studio-workspace-models-status {
+	margin: 10px 0 0 32px;
+	overflow-wrap: anywhere;
+}
+.studio-workspace-models-panel[hidden],
+.studio-workspace-models-status:empty { display: none; }
+
+.studio-workspace-models-header,
+.studio-workspace-models-actions {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 4px 10px;
+}
+.studio-workspace-models-header label,
+.studio-workspace-models-row {
+	display: grid;
+	align-items: center;
+	grid-template-columns: 16px minmax(0, 1fr);
+	gap: 2px 10px;
+	min-height: var(--studio-control-size);
+	padding-inline: 10px;
+	cursor: pointer;
+}
+.studio-workspace-models-panel input[type="checkbox"] {
+	box-sizing: border-box;
+	width: 16px;
+	height: 16px;
+	margin: 0;
+	accent-color: var(--studio-tint);
+	cursor: pointer;
+}
+.monaco-workbench:is(.vs-dark, .hc-black) .studio-workspace-models-panel input { color-scheme: dark; }
+.studio-workspace-models-panel input:focus-visible {
+	outline: 2px solid var(--studio-focus);
+	outline-offset: 2px;
+}
+.studio-workspace-models-list {
+	margin-block: 6px;
+	border-radius: var(--studio-row-radius);
+	background: var(--studio-canvas);
+	border: 1px solid var(--studio-hairline);
+	overflow-y: auto;
+	max-height: 240px;
+}
+.studio-workspace-models-row {
+	grid-template-columns: 16px minmax(0, 1fr) minmax(0, 42%);
+	padding-block: 7px;
+}
+.studio-workspace-models-row + .studio-workspace-models-row { border-top: 1px solid var(--studio-hairline); }
+.studio-workspace-models-row:hover { background: var(--vscode-list-hoverBackground); }
+.studio-workspace-models-copy { display: grid; min-width: 0; }
+.studio-workspace-models-copy bdi {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.studio-workspace-models-origin { text-align: end; }
+.studio-workspace-models-count,
+.studio-workspace-models-copy bdi + bdi,
+.studio-workspace-models-origin,
+.studio-workspace-models-empty,
+.studio-workspace-models-hint {
+	color: var(--studio-secondary);
+	font-size: var(--studio-caption-size);
+	line-height: 18px;
+}
+.studio-workspace-models-empty { padding: 10px; }
+.studio-workspace-models-hint { margin: 8px 0 10px; user-select: text; }
+.studio-workspace-models-manage {
+	padding: 4px 6px;
+	background: transparent;
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--studio-row-radius);
+	min-height: var(--studio-control-size);
+	color: var(--studio-tint);
+	cursor: pointer;
+	font: inherit;
+}
+.studio-workspace-models-manage:hover { background: var(--vscode-toolbar-hoverBackground); }
+.studio-workspace-models-actions .studio-workspace-models-save {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+.studio-workspace-models-actions .studio-workspace-models-save:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
+
+@container (max-width: 764px) {
+	.studio-workspace-models-panel, .studio-workspace-models-status { margin-inline-start: 28px; }
+}
+@container (max-width: 540px) {
+	.studio-workspace-models-panel, .studio-workspace-models-status { margin-inline-start: 0; }
+	.studio-workspace-models-row { grid-template-columns: 16px minmax(0, 1fr); }
+	.studio-workspace-models-origin { grid-column: 2; text-align: start; }
+}

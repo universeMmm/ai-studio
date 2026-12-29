@@ -1,0 +1,170 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.studio-comparison .compare-top .compare-rerun {
+	color: var(--tint);
+	background: var(--soft);
+}
+.studio-comparison .compare-top .compare-rerun:hover { background: var(--hover); }
+.studio-comparison .compare-rerun .codicon { font-size: 14px; }
+
+.studio-comparison .paging-notice {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	background: var(--soft);
+	border-radius: 10px;
+	padding: 6px 8px 6px 14px;
+	margin-top: 12px;
+	font-size: 13px;
+}
+.studio-comparison .paging-notice > span { flex: 1 1 150px; }
+.studio-comparison .paging-notice button:first-of-type { color: var(--tint); }
+.studio-comparison .paging-notice button .codicon { font-size: 14px; }
+
+.studio-comparison .paging-run {
+	width: min(488px, calc(100vw - 32px));
+	box-sizing: border-box;
+	max-height: calc(100vh - 32px);
+	margin: auto;
+	border: 1px solid var(--edge);
+	border-radius: 18px;
+	padding: 18px 22px 20px;
+	background: var(--paper);
+	color: var(--ink);
+	font-size: 13px;
+	line-height: 20px;
+	box-shadow: 0 18px 70px #0003;
+	overflow-wrap: anywhere;
+	overscroll-behavior: contain;
+}
+.studio-comparison .paging-run::backdrop { background: #0004; }
+.studio-comparison .paging-run[open] {
+	display: grid;
+	grid-template-rows: auto minmax(0, 1fr) auto;
+	gap: 12px;
+}
+.studio-comparison .compare-page .paging-run [hidden] { display: none; }
+.studio-comparison .paging-run :is(.paging-header, .paging-actions) {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.studio-comparison .paging-header { justify-content: space-between; }
+.studio-comparison .paging-header .paging-close { margin-inline-end: -6px; color: var(--secondary); }
+.studio-comparison .paging-content {
+	overflow: auto;
+	overscroll-behavior: contain;
+	scrollbar-width: thin;
+	padding: 4px;
+	margin: -4px;
+}
+.studio-comparison .paging-run .paging-unavailable p:first-child {
+	color: var(--ink);
+	margin-bottom: 6px;
+}
+.studio-comparison .paging-options {
+	margin: 14px 0;
+	background: var(--soft);
+	border-radius: 12px;
+	outline: 1px solid var(--vscode-contrastBorder, transparent);
+	outline-offset: -1px;
+}
+.studio-comparison .paging-options label {
+	display: flex;
+	gap: 12px;
+	align-items: center;
+	cursor: pointer;
+	padding-inline: 14px;
+}
+.studio-comparison .paging-options label:has(:disabled) { cursor: default; }
+.studio-comparison .paging-options input {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	margin: 0;
+	cursor: inherit;
+	accent-color: var(--tint);
+}
+.studio-comparison .paging-options label > span {
+	flex: 1;
+	min-width: 0;
+	padding-block: 10px;
+	color: var(--secondary);
+	font-size: 12px;
+	line-height: 18px;
+}
+.studio-comparison .paging-options label + label > span { border-top: 1px solid var(--edge); }
+.studio-comparison .paging-options strong {
+	display: block;
+	font-weight: 600;
+	color: var(--ink);
+	font-size: 13px;
+	margin-bottom: 2px;
+}
+.studio-comparison .paging-command {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 2px 10px;
+	color: var(--secondary);
+	font-size: 12px;
+	margin-top: 12px;
+}
+.studio-comparison .paging-run .paging-question {
+	margin-block: 12px;
+	font-weight: 500;
+	color: var(--ink);
+}
+.studio-comparison .paging-file {
+	font-size: 12px;
+	color: var(--secondary);
+}
+.studio-comparison .paging-run .paging-file:not([hidden]) + pre { margin-top: 5px; }
+.studio-comparison .paging-messages summary {
+	color: var(--tint);
+	margin: 4px 0 0 -4px;
+	padding-inline: 4px;
+	font-size: 12px;
+}
+.studio-comparison .paging-messages summary .codicon { font-size: 13px; }
+.studio-comparison .paging-messages[open] summary .codicon { transform: rotate(90deg); }
+.studio-comparison .paging-run .paging-messages h3 { margin-top: 8px; font-size: 13px; }
+.studio-comparison .paging-run .paging-messages pre { margin-top: 4px; }
+.studio-comparison .paging-run pre {
+	max-height: 37vh;
+	margin-top: 12px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	tab-size: 4;
+}
+.studio-comparison .paging-run .paging-status { color: var(--ink); }
+.studio-comparison .paging-setup:not([hidden]) ~ .paging-status:not(:empty) {
+	margin-top: 12px;
+	color: var(--vscode-errorForeground, var(--ink));
+}
+.studio-comparison .paging-actions {
+	justify-content: end;
+	flex-wrap: wrap;
+}
+.studio-comparison .paging-actions button { padding-inline: 14px; min-height: 32px; }
+.studio-comparison .paging-actions :is(.paging-start, .paging-allow, .paging-manage) {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	font-weight: 500;
+}
+.studio-comparison .paging-actions :is(.paging-start, .paging-allow, .paging-manage):enabled:hover { background: var(--vscode-button-hoverBackground); }
+.studio-comparison .paging-actions button:disabled { opacity: .55; cursor: default; }
+.monaco-workbench:is(.hc-black, .hc-light) .studio-comparison .paging-options input { accent-color: auto; }
+
+@media (max-height: 510px), (max-width: 420px) {
+	.studio-comparison .paging-run[open] { padding: 12px 16px; gap: 8px; line-height: 19px; }
+	.studio-comparison .paging-options { margin-block: 10px; }
+	.studio-comparison .paging-options label > span { padding-block: 7px; }
+	.studio-comparison .paging-command { margin-top: 8px; }
+	.studio-comparison .paging-run .paging-question { margin-block: 6px; }
+	.studio-comparison .paging-actions button { padding-inline: 10px; }
+}

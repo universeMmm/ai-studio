@@ -1,0 +1,59 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.studio-change-file {
+	--files-ink: var(--studio-ink, var(--vscode-editor-foreground));
+	--files-bg: var(--studio-canvas, var(--vscode-editor-background));
+	--files-muted: var(--studio-secondary-on-tint, var(--vscode-descriptionForeground));
+	--files-tint: var(--studio-tint, var(--vscode-textLink-foreground));
+}
+.studio-change-file .studio-files-icon {
+	--glyph: color-mix(in srgb, var(--files-tint) 85%, var(--files-ink));
+	position: relative;
+	display: inline-grid;
+	place-items: end center;
+	flex: 0 0 25px;
+	height: 31px;
+	box-sizing: border-box;
+	padding-bottom: 3px;
+	border-radius: 5px;
+	background: color-mix(in srgb, var(--glyph) 12%, var(--files-bg));
+	color: var(--glyph);
+	font-family: inherit;
+	font-weight: 700;
+	font-size: 10px;
+	line-height: 14px;
+	clip-path: polygon(0 0, 16px 0, 100% 9px, 100% 100%, 0 100%);
+}
+.studio-change-file .studio-files-icon::before {
+	content: '';
+	position: absolute;
+	inset: 0 0 auto auto;
+	width: 9px;
+	height: 9px;
+	background: color-mix(in srgb, currentColor 30%, transparent);
+	border-bottom-left-radius: 3px;
+}
+.studio-change-file .studio-files-icon[data-extension="JS"] { --glyph: color-mix(in srgb, #cf8a14 65%, var(--files-ink)); }
+.studio-change-file .studio-files-icon:is([data-extension="CSS"], [data-extension="SCSS"]) { --glyph: color-mix(in srgb, #a975e2 65%, var(--files-ink)); }
+.studio-change-file .studio-files-icon[data-extension] > span { max-width: 100%; font-size: 9px; letter-spacing: -.2px; }
+.studio-change-file .studio-files-icon:is([data-extension="JS"], [data-extension="TS"], [data-extension="PY"]) > span { font-size: 11px; }
+.studio-change-file .studio-files-meta {
+	display: grid;
+	grid-template-columns: minmax(0, max-content) auto;
+	align-items: baseline;
+	row-gap: 2px;
+	min-width: 0;
+}
+.studio-change-file .studio-files-meta bdi { overflow: hidden; text-overflow: ellipsis; }
+.studio-change-file .studio-files-name { font-size: 13px; font-weight: 600; line-height: 18px; }
+.studio-change-file .studio-files-kind { color: var(--files-muted); font-size: 11px; margin-inline-start: 8px; }
+.studio-change-file .studio-files-dir { grid-column: 1 / -1; font-size: 12px; line-height: 16px; color: var(--files-muted); }
+.monaco-workbench:is(.hc-black, .hc-light) .studio-change-file .studio-files-icon {
+	color: var(--files-ink);
+	border: 1px solid currentColor;
+	clip-path: none;
+}
+.monaco-workbench:is(.hc-black, .hc-light) .studio-change-file .studio-files-icon::before { display: none; }

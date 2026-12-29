@@ -72,6 +72,8 @@ import { ExtHostLabelService } from './extHostLabelService.js';
 import { ExtHostLanguageFeatures } from './extHostLanguageFeatures.js';
 import { ExtHostLanguageModelTools } from './extHostLanguageModelTools.js';
 import { IExtHostLanguageModels } from './extHostLanguageModels.js';
+import { ExtHostStudioAgentMiddleware } from './extHostStudioAgentMiddleware.js';
+import { ExtHostStudioLLMProviders } from './extHostStudioLLMProviders.js';
 import { ExtHostLanguages } from './extHostLanguages.js';
 import { IExtHostLocalizationService } from './extHostLocalizationService.js';
 import { IExtHostManagedSockets } from './extHostManagedSockets.js';
@@ -187,6 +189,8 @@ export function createApiFactoryAndRegisterActors(accessor: ServicesAccessor): I
 	rpcProtocol.set(ExtHostContext.ExtHostProgress, extHostProgress);
 	rpcProtocol.set(ExtHostContext.ExtHostAuthentication, extHostAuthentication);
 	rpcProtocol.set(ExtHostContext.ExtHostChatProvider, extHostLanguageModels);
+	const extHostStudioAgentMiddleware = rpcProtocol.set(ExtHostContext.ExtHostStudioAgentMiddleware, new ExtHostStudioAgentMiddleware(rpcProtocol));
+	const extHostStudioLLMProviders = rpcProtocol.set(ExtHostContext.ExtHostStudioLLMProviders, new ExtHostStudioLLMProviders(rpcProtocol));
 	rpcProtocol.set(ExtHostContext.ExtHostDataChannels, extHostDataChannels);
 	rpcProtocol.set(ExtHostContext.ExtHostMeteredConnection, extHostMeteredConnection);
 	rpcProtocol.set(ExtHostContext.ExtHostGitExtension, extHostGitExtensionService);
@@ -1665,6 +1669,15 @@ export function createApiFactoryAndRegisterActors(accessor: ServicesAccessor): I
 
 		// namespace: ai
 		const ai: typeof vscode.ai = {
+			registerAgentMiddleware(definition: vscode.AIAgentMiddlewareDefinition, middleware: vscode.AIAgentMiddleware) {
+				return extHostStudioAgentMiddleware.registerAgentMiddleware(extension, definition, middleware, extensionInfo.mine);
+			},
+			registerLLMProvider(definition: vscode.AILLMDefinition, provider: vscode.AILLMProvider) {
+				return extHostStudioLLMProviders.registerLLMProvider(extension, definition, provider, extensionInfo.mine);
+			},
+			registerToolProvider<T extends object>(definition: vscode.AIToolProviderDefinition, provider: vscode.AIToolProvider<T>) {
+				return extHostLanguageModelTools.registerToolProvider(extension, definition, provider, extensionInfo.mine);
+			},
 			getRelatedInformation(query: string, types: vscode.RelatedInformationType[]): Thenable<vscode.RelatedInformationResult[]> {
 				checkProposedApiEnabled(extension, 'aiRelatedInformation');
 				return extHostAiRelatedInformation.getRelatedInformation(extension, query, types);

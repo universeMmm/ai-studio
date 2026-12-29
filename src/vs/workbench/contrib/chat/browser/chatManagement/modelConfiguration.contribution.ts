@@ -18,6 +18,7 @@ import { CHAT_CATEGORY } from '../actions/chatActions.js';
 import { ModelConfigurationEditor, MODEL_CONFIGURATION_EDITOR_ID } from './modelConfigurationEditor.js';
 import { ModelConfigurationEditorInput, MODEL_CONFIGURATION_EDITOR_INPUT_ID } from './modelConfigurationEditorInput.js';
 import { ILanguageModelsService } from '../../common/languageModels.js';
+import { IStudioLLMProviderService } from '../../../../../platform/ai/common/llmProvider.js';
 import { ILanguageModelsConfigurationService } from '../../common/languageModelsConfiguration.js';
 import { CustomModelProvider, registerCustomModelProvider } from './customModelProvider.js';
 
@@ -108,10 +109,11 @@ class CustomModelProviderContribution extends Disposable implements IWorkbenchCo
 	constructor(
 		@ILanguageModelsService languageModelsService: ILanguageModelsService,
 		@ILanguageModelsConfigurationService languageModelsConfigurationService: ILanguageModelsConfigurationService,
+		@IStudioLLMProviderService extensions: IStudioLLMProviderService,
 	) {
 		super();
 		try {
-			const provider = new CustomModelProvider(languageModelsConfigurationService);
+			const provider = new CustomModelProvider(languageModelsConfigurationService, extensions);
 			this._register(provider);
 			this._register(registerCustomModelProvider(languageModelsService, provider));
 		} catch (err) {

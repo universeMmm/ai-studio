@@ -1650,21 +1650,6 @@ export default defineConfig(
 					]
 				},
 				{
-					// AI Studio's browser adapters connect the runtime to editor context and diff review.
-					'target': 'src/vs/platform/ai/browser/{aiAgentService,aiContextService,toolExecutor,subAgentManager}.ts',
-					'layer': 'browser',
-					'restrictions': [
-						'vs/base/~',
-						'vs/base/parts/*/~',
-						'vs/platform/*/~',
-						'vs/editor/browser/editorBrowser.js',
-						'vs/workbench/services/editor/common/editorService.js',
-						'vs/workbench/services/textfile/common/textfiles.js',
-						'vs/workbench/contrib/aiDiffApply/browser/diffStore.js',
-						'vs/workbench/contrib/aiDiffApply/common/diffTypes.js'
-					]
-				},
-				{
 					'target': 'src/vs/platform/*/~',
 					'restrictions': [
 						'vs/base/~',
@@ -2268,17 +2253,223 @@ export default defineConfig(
 					]
 				},
 				{
+					// Verify workspace scope and sync policy against the in-memory storage service.
+					'target': 'test/unit/ai/toolAuditStorage.test.ts',
+					'restrictions': [
+						'node:assert/strict',
+						'sinon',
+						'test/unit/ai/helpers/testMocks.js',
+						'vs/base/common/uri.js',
+						'vs/platform/ai/common/toolAudit.js',
+						'vs/platform/storage/common/storage.js',
+						'vs/workbench/contrib/aiDiffApply/browser/diffStore.js',
+						'vs/workbench/contrib/aiDiffApply/common/diffTypes.js'
+					]
+				},
+				{
+					// Exercise the native paste and image entry formats across persistence.
+					'target': 'test/unit/ai/studioInlineInputs.test.ts',
+					'restrictions': [
+						'node:assert/strict',
+						'vs/base/common/cancellation.js',
+						'vs/base/test/common/mock.js',
+						'vs/platform/ai/common/{aiTypes,inputRecord,modelRequestTrace,systemPrompt}.js',
+						'vs/workbench/contrib/aiChat/browser/{studioAttachments,studioInlineInputs}.js',
+						'vs/workbench/contrib/chat/common/attachments/chatVariableEntries.js',
+						'vs/workbench/contrib/chat/common/model/{chatModel,chatUri}.js'
+					]
+				},
+				{
+					// Cover the historical source guard with in-memory local and peer sessions.
+					'target': 'test/unit/ai/studioSessionInputs.test.ts',
+					'restrictions': [
+						'node:assert/strict',
+						'vs/base/common/{cancellation,event,hash,lifecycle,uri}.js',
+						'vs/platform/ai/common/{inputRecord,sessionInputVersion,sessionReading}.js',
+						'vs/workbench/contrib/aiChat/browser/studioSessionInputs.js',
+						'vs/workbench/contrib/chat/common/attachments/{chatVariableEntries,studioSessionExcerpt}.js',
+						'vs/workbench/contrib/chat/common/chatService/chatService.js',
+						'vs/workbench/contrib/chat/common/model/chatModel.js'
+					]
+				},
+				{
+					// Compare the native conversation with the actual serialized request.
+					'target': 'test/unit/ai/historyInput.test.ts',
+					'restrictions': [
+						'node:assert/strict',
+						'test/unit/ai/helpers/testMocks.js',
+						'vs/base/common/{event,htmlContent,lifecycle,observable}.js',
+						'vs/base/test/common/mock.js',
+						'vs/platform/ai/browser/aiContextService.js',
+						'vs/platform/ai/common/{anthropicProvider,conversationMemory,customProvider,historyInput,inputRecord,modelRequestTrace,startReview,toolRuntime,userMemoryStore}.js',
+						'vs/workbench/contrib/aiChat/browser/{studioHistoryInput,studioQuestion}.js',
+						'vs/workbench/contrib/aiDiffApply/browser/studioEditorContext.js',
+						'vs/workbench/contrib/chat/common/model/{chatModel,chatUri}.js'
+					]
+				},
+				{
+					// Exercise native chat parsing, routing and revival against a local turn receipt.
+					'target': 'test/unit/ai/studioQuestion.test.ts',
+					'restrictions': [
+						'node:assert/strict',
+						'vs/base/common/{hash,uri}.js',
+						'vs/base/test/common/mock.js',
+						'vs/editor/common/core/{range,ranges/offsetRange}.js',
+						'vs/platform/ai/common/{inputRecord,startReview}.js',
+						'vs/workbench/contrib/aiChat/browser/studioQuestion.js',
+						'vs/workbench/contrib/chat/common/model/{chatModel,chatUri}.js',
+						'vs/workbench/contrib/chat/common/participants/chatAgents.js',
+						'vs/workbench/contrib/chat/common/requestParser/chatParserTypes.js'
+					]
+				},
+				{
+					// Exercise a restored attachment with its real question and live editor selection.
+					'target': 'test/unit/ai/turnSelection.test.ts',
+					'restrictions': [
+						'node:{assert/strict,child_process,fs/promises,os,path}',
+						'vs/base/common/{event,hash,lifecycle,uri}.js',
+						'vs/base/test/common/mock.js',
+						'vs/editor/browser/editorBrowser.js',
+						'vs/editor/common/{core/ranges/offsetRange,core/selection,cursorEvents,editorCommon}.js',
+						'vs/editor/test/common/testTextModel.js',
+						'vs/platform/ai/common/{attemptSelection,gitInput,inputRecord,modelRequestTrace,systemPrompt}.js',
+						'vs/platform/ai/node/{gitBaseline,turnContents}.js',
+						'vs/workbench/contrib/aiChat/browser/{studioGitInputs,studioQuestion,studioTurnSelection}.js',
+						'vs/workbench/contrib/chat/common/{attachments/chatVariableEntries,model/chatModel,model/chatUri,requestParser/chatParserTypes}.js'
+					]
+				},
+				{
+					// Verify inspector navigation against a revived turn, the active policy and a real text model.
+					'target': 'test/unit/ai/editorCursorLocation.test.ts',
+					'restrictions': [
+						'node:{assert/strict,crypto}',
+						'vs/base/common/{event,hash,lifecycle,uri}.js',
+						'vs/base/test/common/mock.js',
+						'vs/editor/common/{core/range,core/ranges/offsetRange,services/model,services/resolverService}.js',
+						'vs/editor/test/common/testTextModel.js',
+						'vs/platform/ai/common/inputRecord.js',
+						'vs/platform/{configuration/common/configuration,files/common/files}.js',
+						'vs/platform/instantiation/common/{instantiationService,serviceCollection}.js',
+						'vs/platform/workspace/common/{workspace,workspaceTrust}.js',
+						'vs/workbench/contrib/aiChat/browser/{studioGitInputs,studioInputLocation,studioQuestion}.js',
+						'vs/workbench/contrib/chat/common/{chatService/chatService,model/chatModel,model/chatUri,requestParser/chatParserTypes}.js',
+						'vs/workbench/services/workingCopy/common/workingCopyService.js'
+					]
+				},
+				{
+					// Verify complete local rule sets and their submitted ranges in the inspector.
+					'target': 'test/unit/ai/localRuleLocation.test.ts',
+					'restrictions': [
+						'node:assert/strict',
+						'test/unit/ai/helpers/testMocks.js',
+						'vs/base/common/{buffer,cancellation,event,hash,lifecycle,uri}.js',
+						'vs/base/test/common/mock.js',
+						'vs/editor/common/{core/range,core/ranges/offsetRange,services/model,services/resolverService}.js',
+						'vs/editor/test/common/testTextModel.js',
+						'vs/platform/ai/browser/{aiContextService,projectConfiguration}.js',
+						'vs/platform/ai/common/{aiTypes,inputRecord,modelRequestTrace,systemPrompt}.js',
+						'vs/platform/{configuration/common/configuration,files/common/files,log/common/log}.js',
+						'vs/platform/instantiation/common/{instantiationService,serviceCollection}.js',
+						'vs/platform/workspace/common/{workspace,workspaceTrust}.js',
+						'vs/workbench/contrib/aiChat/browser/{studioInputLocation,studioQuestion}.js',
+						'vs/workbench/contrib/chat/common/{chatService/chatService,model/chatModel,model/chatUri,requestParser/chatParserTypes}.js',
+						'vs/workbench/services/workingCopy/common/workingCopyService.js'
+					]
+				},
+				{
+					'target': 'test/unit/ai/studioModelTeam.test.ts',
+					'restrictions': [
+						'node:assert/strict',
+						'vs/base/common/{event,lifecycle,uri}.js',
+						'vs/base/test/common/mock.js',
+						'vs/platform/ai/common/{modelTeam,teamCoordination}.js',
+						'vs/platform/configuration/common/configuration.js',
+						'vs/platform/instantiation/common/{instantiationService,serviceCollection}.js',
+						'vs/platform/storage/common/storage.js',
+						'vs/platform/workspace/common/{workspace,workspaceTrust}.js',
+						'vs/workbench/contrib/aiChat/browser/studioModelTeam.js',
+						'vs/workbench/contrib/chat/common/chatService/studioTeamRoute.js',
+						'vs/workbench/contrib/chat/common/languageModelsConfiguration.js',
+						'vs/workbench/services/userDataProfile/common/userDataProfile.js',
+					]
+				},
+				{
+					// Exercise the real local session store across consecutive model team turns.
+					'target': 'test/unit/ai/helpers/teamRuleConversation.ts',
+					'restrictions': [
+						'node:assert/strict',
+						'test/unit/ai/helpers/{teamLoopback,teamRules}.js',
+						'vs/base/common/{lifecycle,types}.js',
+						'vs/platform/ai/browser/aiAgentService.js',
+						'vs/platform/ai/common/{inputRecord,modelTeam,projectConfiguration,ruleRequest}.js',
+						'vs/platform/storage/common/storage.js',
+						'vs/platform/workspace/common/workspace.js',
+						'vs/workbench/contrib/chat/common/{chatService/studioSessionRules,model/chatUri}.js',
+					]
+				},
+				{
+					// Exercise the actual task undo command including the modal's default cancel.
+					'target': 'test/unit/ai/taskUndo.test.ts',
+					'restrictions': [
+						'node:assert/strict',
+						'test/unit/ai/helpers/testMocks.js',
+						'vs/base/common/{buffer,platform,uri}.js',
+						'vs/base/test/common/mock.js',
+						'vs/platform/ai/browser/{aiAgentService,studioFileEdits,subAgentManager,toolExecutor}.js',
+						'vs/platform/ai/common/nativeFileRequest.js',
+						'vs/platform/dialogs/{common/dialogs,test/common/testDialogService}.js',
+						'vs/platform/instantiation/common/{instantiationService,serviceCollection}.js',
+						'vs/platform/workspace/common/workspace.js',
+						'vs/workbench/contrib/aiDiffApply/browser/{diffApplyController,diffStore,taskUndoCommand}.js',
+					]
+				},
+				{
 					'target': 'test/unit/ai/**',
 					'restrictions': [
 						'test/unit/ai/**',
 						'vs/base/**',
 						'vs/editor/{common,browser}/**',
+						'vs/editor/test/common/testTextModel.js',
 						'vs/platform/{ai,files,log,configuration,markers,workspace,instantiation}/**',
+						'vs/platform/storage/common/storage.js',
 						'vs/workbench/contrib/aiDiffApply/**',
+						'vs/workbench/contrib/aiChat/browser/studioApproval.js',
+						'vs/workbench/contrib/aiChat/browser/studioCallGraph.js',
+						'vs/workbench/contrib/callHierarchy/common/callHierarchy.js',
+						'vs/code/electron-main/studioPeerProtocol.js',
+						'vs/workbench/contrib/aiChat/browser/studioPeerDelegations.js',
 						'vs/workbench/contrib/aiChat/browser/studioAttachments.js',
+						'vs/workbench/contrib/aiChat/browser/studioSkillLocation.js',
+						'vs/workbench/contrib/aiChat/browser/studioProjectSkills.js',
+						'vs/workbench/contrib/chat/browser/attachments/studioSkills.js',
+						'vs/workbench/contrib/chat/browser/widget/studioTeamEdit.js',
+						'vs/workbench/contrib/chat/common/customizationHarnessService.js',
+						'vs/workbench/contrib/chat/common/promptSyntax/promptTypes.js',
+						'vs/workbench/contrib/chat/common/promptSyntax/service/promptsService.js',
+						'vs/workbench/services/path/common/pathService.js',
+						'vs/workbench/services/workingCopy/common/workingCopyService.js',
+						'vs/workbench/contrib/aiChat/browser/studioGitInputs.js',
+						'vs/workbench/contrib/aiChat/browser/studioRetryDraft.js',
+						'vs/workbench/contrib/aiChat/browser/studioExternalTools.js',
+						'vs/workbench/contrib/aiChat/browser/studioArtifactService.js',
+						'vs/workbench/contrib/aiChat/browser/studioShareDraft.js',
+						'vs/workbench/contrib/aiChat/browser/studioShareHistory.js',
+						'vs/workbench/contrib/aiChat/browser/studioShareInputs.js',
+						'vs/workbench/contrib/aiChat/browser/studioToolProgress.js',
+						'vs/workbench/contrib/aiChat/browser/studioAnswerStream.js',
+						'vs/workbench/contrib/aiChat/browser/studioExecutionAnnouncement.js',
+						'vs/workbench/contrib/aiContextView/browser/studioAudit.js',
+						'vs/workbench/contrib/aiInlineCompletion/browser/aiInlineCompletionProvider.js',
 						'vs/workbench/contrib/chat/browser/chatManagement/customModelProvider.js',
 						'vs/workbench/contrib/chat/common/attachments/chatVariableEntries.js',
+						'vs/workbench/contrib/chat/common/attachments/studioFileSelection.js',
+						'vs/workbench/contrib/chat/common/attachments/studioSessionExcerpt.js',
+						'vs/workbench/contrib/chat/common/attachments/studioSessionGrants.js',
+						'vs/workbench/contrib/chat/common/chatService/chatService.js',
 						'vs/workbench/contrib/chat/common/languageModelsConfiguration.js',
+						'vs/workbench/contrib/chat/common/model/chatProgressTypes/chatToolInvocation.js',
+						'vs/workbench/contrib/chat/common/model/chatModel.js',
+						'vs/workbench/contrib/chat/common/tools/languageModelToolsService.js',
 						'vs/workbench/services/editor/common/editorService.js',
 						'node:assert/strict',
 						'node:fs/promises',

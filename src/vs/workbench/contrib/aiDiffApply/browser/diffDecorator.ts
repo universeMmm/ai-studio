@@ -45,6 +45,8 @@ export class DiffDecorator extends Disposable {
 
 		const byFile = new Map<string, DiffHunk[]>();
 		for (const h of applied) {
+			// Cell-local lines do not correspond to lines in serialized .ipynb JSON.
+			if (h.notebook) { continue; }
 			const arr = byFile.get(h.filePath) || [];
 			arr.push(h);
 			byFile.set(h.filePath, arr);

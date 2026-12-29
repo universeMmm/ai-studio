@@ -48,7 +48,10 @@ for (const test of report.cases) {
 		assert.ok(r.environment.desktop.electron && r.environment.desktop.modules);
 		assert.equal(r.phases.reload.stats.totalFiles, 100000);
 		assert.equal(reload.state, 'cancelled'); assert.ok(reload.loaded >= 128 && reload.loaded < 100000);
-		positive(reload.durationMs); assert.ok(reload.durationMs < 200);
+		// Both performance.now() reads can occur in the same Chromium clock tick.
+		// Require evidence of a partial reload and an observed cancellation as well.
+		assert.equal(r.checks.reloadCancellation, true);
+		assert.ok(Number.isFinite(reload.durationMs) && reload.durationMs >= 0 && reload.durationMs < 200);
 		assert.equal(r.phases.scanCancel.state, 'cancelled'); assert.ok(r.phases.scanCancel.totalMs < 300);
 	}
 	rows.push(`| ${test.name} | ${(peak / 1024 ** 2).toFixed(1)} | ${r.phases.query.p50Ms.toFixed(1)} | ${r.phases.query.p95Ms.toFixed(1)} | ${cancel.totalMs.toFixed(1)} | ${reload ? (workspace ? reload.durationMs : reload.afterAbortMs).toFixed(1) : '—'} |`);

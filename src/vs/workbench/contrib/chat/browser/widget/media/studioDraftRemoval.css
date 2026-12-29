@@ -1,0 +1,21 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.studio-chat-editor .interactive-input-part > .studio-draft-removal-note {
+	position: absolute;
+	z-index: 3;
+	bottom: calc(100% + 4px);
+	inset-inline-start: 0;
+	max-width: 100%;
+	box-sizing: border-box;
+	padding: 6px 10px;
+	border: 1px solid var(--studio-composer-border);
+	border-radius: var(--studio-row-radius);
+	background: var(--studio-composer-surface);
+	color: var(--studio-secondary);
+	font-size: var(--studio-caption-size);
+	line-height: 1.5;
+	pointer-events: none;
+}

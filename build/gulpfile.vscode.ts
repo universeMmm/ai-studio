@@ -49,6 +49,7 @@ const vscodeEntryPoints = [
 	buildfile.workerNotebook,
 	buildfile.workerLanguageDetection,
 	buildfile.workerLocalFileSearch,
+	buildfile.workerAIIndex,
 	buildfile.workerProfileAnalysis,
 	buildfile.workerOutputLinks,
 	buildfile.workerBackgroundTokenization,
@@ -322,6 +323,9 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 		const root = path.resolve(path.join(import.meta.dirname, '..'));
 		const productionDependencies = getProductionDependencies(root);
 		const dependenciesSrc = productionDependencies.map(d => path.relative(root, d)).map(d => [`${d}/**`, `!${d}/**/{test,tests}/**`]).flat().concat('!**/*.mk');
+		// The sandbox loads the browser build only. Keep Node canvas binaries,
+		// viewer UI, maps and development tools out of the desktop distribution.
+		dependenciesSrc.push('node_modules/pdfjs-dist/{LICENSE,legacy/build/pdf.min.mjs,legacy/build/pdf.worker.min.mjs,cmaps/**,standard_fonts/**}');
 
 		const depFilterPattern = ['**', `!**/${config.version}/**`, '!**/bin/darwin-arm64-87/**', '!**/package-lock.json', '!**/yarn.lock'];
 		if (stripSourceMapsInPackagingTasks) {
@@ -354,6 +358,7 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 			], 'node_modules.asar'));
 
 		const mergeStreams = [
+			gulp.src('resources/ai-studio/pdfReader.mjs', { base: '.' }),
 			packageJsonStream,
 			productJsonStream,
 			license,
@@ -362,6 +367,17 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 			sources,
 			deps
 		];
+		if (platform === 'darwin' || platform === 'linux' || (platform === 'win32' && arch === 'x64')) {
+			const targetArch = arch === 'armhf' ? 'arm' : arch;
+			if (process.platform === platform && process.arch === targetArch) {
+				cp.execFileSync(process.execPath, ['native/ai-file/build.mjs'], { cwd: root, stdio: 'inherit', windowsHide: true });
+			} else if (platform === 'win32') {
+				cp.execFileSync(process.execPath, ['native/ai-file/build.mjs', '--check-win32', targetArch], { cwd: root, stdio: 'inherit', windowsHide: true });
+			}
+			const helper = `.build/ai-file/ai-file-${platform}-${targetArch}${platform === 'win32' ? '.exe' : ''}`;
+			if (!fs.existsSync(path.join(root, helper))) { throw new Error('Missing target-native AI file helper: ' + helper); }
+			mergeStreams.push(gulp.src(helper, { base: '.build' }));
+		}
 		let all = es.merge(...mergeStreams);
 
 		if (platform === 'win32') {

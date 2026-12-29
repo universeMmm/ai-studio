@@ -28,7 +28,7 @@ export default function gulpstylelint(reporter: Reporter): NodeJS.ReadWriteStrea
 	return es.through(function (this, file: FileWithLines) {
 		const lines = file.__lines || file.contents.toString('utf8').split(/\r\n|\r|\n/);
 		file.__lines = lines;
-		const variableValidator = getVariableNameValidator(lines.join('\n'));
+		const variableValidator = getVariableNameValidator(lines.join('\n'), file.relative);
 
 		const isRestrictedPath = restrictedPathPattern.test(file.relative);
 

@@ -5,7 +5,7 @@
 
 import * as assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { IndexStore, IndexMemoryLimitError, type HnswConstructor, type IndexedChunk, type IndexFileMetadata } from '../../common/indexStore.js';
+import { IndexStore, IndexMemoryLimitError, isIndexFileMetadata, type HnswConstructor, type IndexedChunk, type IndexFileMetadata, type IndexSearchScope } from '../../common/indexStore.js';
 
 function chunk(content: string): IndexedChunk {
 	return {
@@ -16,6 +16,90 @@ function chunk(content: string): IndexedChunk {
 
 suite('IndexStore persistence', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('optional language and dimensions survive validation and consume the file budget', async () => {
+		const old = { mtime: 1, size: 1, hash: 'hash', embeddingKey: 'model' };
+		const routed = { ...old, language: 'typescript', dimensions: 4096 };
+		assert.ok(isIndexFileMetadata(old));
+		assert.ok(isIndexFileMetadata(JSON.parse(JSON.stringify(routed))));
+		for (const dimensions of [0, -1, 1.5, Infinity, NaN, '4096', null]) {
+			assert.strictEqual(isIndexFileMetadata({ ...old, dimensions }), false);
+		}
+		for (const language of [false, ' ', null]) {
+			assert.strictEqual(isIndexFileMetadata({ ...old, language }), false);
+		}
+		const store = new IndexStore();
+		try {
+			await store.replaceFile('file.ts', [], old);
+			const original = store.memory.bytes;
+			await store.replaceFile('file.ts', [], { ...old, language: routed.language });
+			const languageBytes = store.memory.bytes;
+			assert.ok(languageBytes >= original + routed.language.length * 2);
+			await store.replaceFile('file.ts', [], routed);
+			assert.ok(store.memory.bytes > languageBytes);
+			await store.replaceFile('file.ts', [], old);
+			assert.strictEqual(store.memory.bytes, original);
+		} finally { await store.close(); }
+	});
+
+	for (const mode of ['exact', 'native', 'native failure']) {
+		test('scope excludes other models, paths and inconsistent dimensions before ranking: ' + mode, async () => {
+			const graphs: number[][][] = [];
+			const Hnsw: HnswConstructor = class {
+				readonly vectors: number[][] = [];
+				initIndex() { graphs.push(this.vectors); }
+				addPoint(vector: number[]) { this.vectors.push(vector); }
+				searchKnn() {
+					if (mode === 'native failure') { throw new Error('failed graph'); }
+					return { neighbors: this.vectors.map((_, i) => i), distances: this.vectors.map(() => 0) };
+				}
+			};
+			const metadata = { mtime: 1, size: 1, hash: 'hash', embeddingKey: 'A', dimensions: 2 };
+			const store = new IndexStore(undefined, mode === 'exact' ? undefined : Hnsw);
+			const put = async (file: string, vector: number[], stamp?: IndexFileMetadata) => {
+				const entry = chunk(file);
+				entry.chunk.filePath = file;
+				entry.embedding = new Float32Array(vector);
+				await store.replaceFile(file, [entry], stamp);
+			};
+			const scope: IndexSearchScope = { embeddingKey: 'A', accepts: file => file.endsWith('.ts') };
+			const query = new Float32Array([1, 0]);
+			const paths = async (filter?: IndexSearchScope) => (await store.searchSemantic(query, 10, undefined, filter)).map(hit => hit.chunk.filePath);
+			try {
+				await put('model-b.ts', [1, 0], { ...metadata, embeddingKey: 'B' });
+				await put('hidden.py', [1, 0], metadata);
+				await put('wrong-stamp.ts', [1, 0], { ...metadata, dimensions: 3 });
+				await put('wrong-vector.ts', [1, 0, 0], metadata);
+				await put('no-stamp.ts', [1, 0]);
+				await put('ok.ts', [0, 1], metadata);
+				await put('legacy.ts', [-1, 0], { ...metadata, dimensions: undefined });
+				assert.deepStrictEqual(await paths(scope), ['ok.ts', 'legacy.ts']);
+				assert.deepStrictEqual(await paths(scope), ['ok.ts', 'legacy.ts']);
+				if (mode !== 'exact') { assert.deepStrictEqual(graphs, [[[0, 1], [-1, 0]]]); }
+				assert.deepStrictEqual(await paths({ ...scope, accepts: file => file.endsWith('.py') }), ['hidden.py']);
+				assert.deepStrictEqual(await paths({ ...scope, embeddingKey: 'B' }), ['model-b.ts']);
+				assert.deepStrictEqual(await paths({ ...scope, embeddingKey: 'missing' }), []);
+				assert.ok((await paths()).includes('no-stamp.ts'));
+				assert.deepStrictEqual(await paths(scope), ['ok.ts', 'legacy.ts']);
+				if (mode === 'native') { assert.strictEqual(graphs.length, 5); }
+				await put('ok.ts', [1, 0], { ...metadata, embeddingKey: 'B' });
+				assert.deepStrictEqual(await paths(scope), ['legacy.ts']);
+			} finally { await store.close(); }
+		});
+	}
+
+	test('scope cancellation also interrupts a scan that excludes every file', async () => {
+		const controller = new AbortController();
+		const store = new IndexStore();
+		try {
+			for (let i = 0; i < 100; i++) {
+				await store.replaceFile(String(i), [chunk('entry')], { mtime: 1, size: 1, hash: '', embeddingKey: 'A' });
+			}
+			await assert.rejects(store.searchSemantic(new Float32Array([1, 0]), 1, controller.signal, {
+				embeddingKey: 'A', accepts() { controller.abort(); return false; }
+			}), { name: 'AbortError' });
+		} finally { await store.close(); }
+	});
 
 	test('keyword snapshots include complete text and fall back for incomplete records', async () => {
 		const metadata = { mtime: 1, size: 50, hash: 'text', embeddingKey: 'model', text: '// HEADER_ONLY\r\nexport function example() {}' };

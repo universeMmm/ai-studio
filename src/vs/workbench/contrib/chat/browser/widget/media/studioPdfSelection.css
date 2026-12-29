@@ -1,0 +1,128 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.studio-chat-editor .chat-input-container .chat-attached-context:has(.studio-draft-sources) .studio-attachment-card:not([data-attachment-kind=image]):has(.studio-pdf-range) {
+	max-width: clamp(238px, 76%, 322px);
+}
+
+.studio-chat-editor .studio-attachment-footer .studio-pdf-range {
+	flex: 0 0 auto;
+	padding: 0 6px;
+	min-height: 24px;
+	border: 0;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--studio-tint);
+	font: inherit;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.studio-chat-editor .studio-pdf-range:is(:hover, :focus-visible),
+.studio-chat-editor .studio-pdf-range.selected {
+	background: var(--studio-composer-hover);
+}
+
+.studio-chat-editor .studio-pdf-range:focus-visible {
+	outline: 2px solid var(--studio-focus);
+	outline-offset: -2px;
+}
+
+.studio-chat-editor .studio-attachment-footer .studio-pdf-range.partial {
+	color: var(--vscode-foreground);
+	background: color-mix(in srgb, var(--vscode-editorWarning-foreground) 12%, transparent);
+}
+
+.studio-pdf-picker {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 9px;
+	padding: 8px 16px 16px;
+	max-height: 70vh;
+	overflow-y: auto;
+	color: var(--vscode-foreground);
+	line-height: 1.5;
+	font-variant-numeric: tabular-nums;
+}
+
+.studio-pdf-picker .studio-pdf-name,
+.studio-pdf-picker .studio-pdf-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.studio-pdf-picker .studio-pdf-name strong {
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	overflow: hidden;
+}
+
+.studio-pdf-picker .studio-pdf-input {
+	padding: 7px 10px;
+	min-width: 0;
+	border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+	border-radius: 7px;
+	font: inherit;
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+}
+
+.studio-pdf-picker .studio-pdf-input::placeholder { color: var(--vscode-input-placeholderForeground); }
+.studio-pdf-picker .studio-pdf-hint,
+.studio-pdf-picker .studio-pdf-status {
+	color: var(--vscode-descriptionForeground);
+	overflow-wrap: anywhere;
+	font-size: 12px;
+}
+
+.studio-pdf-picker[data-state=ready] .studio-pdf-status {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	color: var(--vscode-foreground);
+}
+
+.studio-pdf-picker .studio-pdf-status .codicon { margin-top: 1px; }
+.studio-pdf-picker .studio-pdf-status .codicon-pass { color: var(--vscode-testing-iconPassed); }
+.studio-pdf-picker .studio-pdf-status .codicon-warning { color: var(--vscode-editorWarning-foreground); }
+.studio-pdf-picker[data-state=invalid] .studio-pdf-status { color: var(--vscode-errorForeground); }
+.studio-pdf-picker .studio-pdf-actions {
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	margin-top: 4px;
+}
+
+.studio-pdf-picker button {
+	padding: 5px 12px;
+	min-height: 30px;
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: 7px;
+	font: inherit;
+	color: inherit;
+	background: transparent;
+	cursor: pointer;
+}
+
+.studio-pdf-picker .studio-pdf-clear { margin-inline-end: auto; }
+.studio-pdf-picker button:enabled:hover { background: var(--vscode-toolbar-hoverBackground); }
+.studio-pdf-picker .studio-pdf-apply {
+	color: var(--vscode-button-foreground);
+	background: var(--vscode-button-background);
+}
+
+.studio-pdf-picker .studio-pdf-apply:enabled:hover { background: var(--vscode-button-hoverBackground); }
+.studio-pdf-picker button:disabled {
+	color: var(--vscode-disabledForeground);
+	background: var(--vscode-toolbar-hoverBackground);
+	cursor: default;
+}
+
+.studio-pdf-picker :focus-visible {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}

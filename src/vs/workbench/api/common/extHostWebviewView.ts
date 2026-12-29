@@ -207,7 +207,10 @@ export class ExtHostWebviewViews implements extHostProtocol.ExtHostWebviewViewsS
 	}
 
 	async $disposeWebviewView(webviewHandle: string) {
-		const webviewView = this.getWebviewView(webviewHandle);
+		// A provider can be unregistered before its resolve request arrives.
+		// There is then no extension-side instance to dispose.
+		const webviewView = this._webviewViews.get(webviewHandle);
+		if (!webviewView) { return; }
 		this._webviewViews.delete(webviewHandle);
 		webviewView.dispose();
 

@@ -5,9 +5,11 @@
 
 import { Separator } from '../../../../../base/common/actions.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { raceCancellationError } from '../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
 import { Event } from '../../../../../base/common/event.js';
-import { IMarkdownString } from '../../../../../base/common/htmlContent.js';
+import { IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { IJSONSchema } from '../../../../../base/common/jsonSchema.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -17,6 +19,9 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { Location } from '../../../../../editor/common/languages.js';
 import { localize } from '../../../../../nls.js';
+import { getToolRule, toolPermissionsSetting } from '../../../../../platform/ai/common/toolPermissions.js';
+import { studioProviderCapabilities, type ToolProviderMetadata, validateToolProviderInput } from '../../../../../platform/ai/common/toolProvider.js';
+import type { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ConfirmationOption } from '../confirmationTypes.js';
 import { ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
@@ -25,7 +30,7 @@ import { createDecorator } from '../../../../../platform/instantiation/common/in
 import { IProgress } from '../../../../../platform/progress/common/progress.js';
 import { ChatRequestToolReferenceEntry } from '../attachments/chatVariableEntries.js';
 import { IVariableReference } from '../chatModes.js';
-import { IChatExtensionsContent, IChatModifiedFilesConfirmationData, IChatSearchToolInvocationData, IChatSimpleToolInvocationData, IChatSubagentToolInvocationData, IChatTodoListContent, IChatToolInputInvocationData, IChatToolInvocation, type IChatTerminalToolInvocationData } from '../chatService/chatService.js';
+import { type ConfirmedReason, IChatExtensionsContent, IChatModifiedFilesConfirmationData, IChatSearchToolInvocationData, type IChatService, IChatSimpleToolInvocationData, IChatSubagentToolInvocationData, IChatTodoListContent, IChatToolInputInvocationData, IChatToolInvocation, type IChatTerminalToolInvocationData, ToolConfirmKind } from '../chatService/chatService.js';
 import { ILanguageModelChatMetadata, LanguageModelPartAudience } from '../languageModels.js';
 import { UserSelectedTools } from '../participants/chatAgents.js';
 import { PromptElementJSON, stringifyPromptElementJSON } from './promptTsxTypes.js';
@@ -43,6 +48,7 @@ export interface ILanguageModelChatSelector {
 
 export interface IToolData {
 	readonly id: string;
+	readonly studioProvider?: ToolProviderMetadata;
 	readonly source: ToolDataSource;
 	readonly toolReferenceName?: string;
 	readonly legacyToolReferenceFullNames?: readonly string[];
@@ -399,8 +405,10 @@ export interface IPreparedToolInvocation {
 }
 
 export interface IToolImpl {
-	invoke(invocation: IToolInvocation, countTokens: CountTokensCallback, progress: ToolProgress, token: CancellationToken): Promise<IToolResult>;
-	prepareToolInvocation?(context: IToolInvocationPreparationContext, token: CancellationToken): Promise<IPreparedToolInvocation | undefined>;
+	/** Local registration identity. Never supplied by a model or forwarded as a tool argument. */
+	readonly studioExtension?: { readonly extensionId: string; readonly registrationId: string };
+	invoke(invocation: IToolInvocation, countTokens: CountTokensCallback, progress: ToolProgress, token: CancellationToken, studioDispatch?: () => void): Promise<IToolResult>;
+	prepareToolInvocation?(context: IToolInvocationPreparationContext, token: CancellationToken, bindStudioTarget?: (isCurrent: () => boolean) => void): Promise<IPreparedToolInvocation | undefined>;
 	handleToolStream?(context: IToolInvocationStreamContext, token: CancellationToken): Promise<IStreamedToolInvocation | undefined>;
 }
 
@@ -599,7 +607,8 @@ export interface ILanguageModelToolsService {
 	 */
 	updateToolStream(toolCallId: string, partialInput: unknown, token: CancellationToken): Promise<void>;
 
-	invokeTool(invocation: IToolInvocation, countTokens: CountTokensCallback, token: CancellationToken): Promise<IToolResult>;
+	/** The optional local signal invalidates approvals only. It must never cancel a running tool. */
+	invokeTool(invocation: IToolInvocation, countTokens: CountTokensCallback, token: CancellationToken, approvalSignal?: AbortSignal, studio?: IStudioToolCall): Promise<IToolResult>;
 	cancelToolCallsForRequest(requestId: string): void;
 	/** Flush any pending tool updates to the extension hosts. */
 	flushToolUpdates(): void;
@@ -628,6 +637,193 @@ export interface ILanguageModelToolsService {
 	toToolReferences(variableReferences: readonly IVariableReference[]): ChatRequestToolReferenceEntry[];
 }
 
+
+/** Local references only. Never attach these to a tool DTO, extension RPC or saved conversation. */
+export interface IStudioToolCall {
+	/** Host-only limit for one approved MCP invocation. */
+	readonly mcpTimeoutMs?: number;
+	readonly tool: IToolData;
+	readonly isCurrent: () => boolean;
+	readonly onDispatch?: () => void;
+	readonly onApproval?: (decision: 'requested' | 'approved') => void;
+	readonly onDidInvalidate?: Event<void>;
+}
+
+/** Only host-produced messages may cross the extension error boundary. */
+export class StudioToolError extends Error {
+	constructor(readonly code: 'invalidInput' | 'timeout' | 'withdrawn', message: string) { super(message); }
+}
+
+/** Never wait for an extension to cooperate with cancellation. Only the
+ * invocation is timed, so reading the approval card does not use its budget. */
+export async function invokeStudioTool<T>(run: (token: CancellationToken) => Promise<T>, token: CancellationToken, timeoutMs: number | undefined, isCurrent: () => boolean): Promise<T> {
+	if (token.isCancellationRequested) { throw new CancellationError(); }
+	const child = new CancellationTokenSource(token);
+	let timedOut = false;
+	const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
+		timedOut = true;
+		child.cancel();
+	}, timeoutMs);
+	try {
+		const result = await raceCancellationError(run(child.token), child.token);
+		if (child.token.isCancellationRequested || !isCurrent()) { throw new CancellationError(); }
+		return result;
+	} catch (error) {
+		if (timedOut) { throw new StudioToolError('timeout', '工具调用超时，已停止等待。请先核实执行结果，避免重复操作。'); }
+		throw error;
+	} finally {
+		clearTimeout(timer);
+		child.dispose();
+	}
+}
+
+/** A single, non-transferable approval. Check again after asynchronous connection setup. */
+export class StudioToolApproval {
+	readonly isExtension: boolean;
+	private readonly registered: () => IToolImpl | undefined;
+	private target?: () => boolean;
+	private approved = false;
+	private sent = false;
+	private readonly validate: () => boolean;
+
+	constructor(
+		private readonly dto: IToolInvocation,
+		private readonly call: IStudioToolCall,
+		private readonly configuration: IConfigurationService,
+		chat: Pick<IChatService, 'getSession'>,
+		lookup: () => { data: IToolData; impl?: IToolImpl } | undefined,
+		interrupted: () => boolean,
+	) {
+		const { context, toolId, callId, chatRequestId, modelId } = dto;
+		const session = context && chat.getSession(context.sessionResource);
+		const request = session?.getRequests().at(-1);
+		const response = request?.response;
+		const entry = lookup();
+		const source = call.tool.source;
+		if (!entry || (source.type !== 'extension' && source.type !== 'mcp')) { throw new CancellationError(); }
+		this.isExtension = source.type === 'extension';
+		const identity = { type: source.type, id: toolId };
+		const rule = getToolRule(configuration, '', identity);
+		if (!context || !session || !request || !response || !callId || (this.isExtension ? !rule : !entry.impl)
+			|| dto.preToolUseResult || dto.chatStreamToolCallId || dto.subAgentInvocationId || rule === 'deny') {
+			throw new CancellationError();
+		}
+		const sourceKey = ToolDataSource.toKey(source);
+		const owner = source.type === 'extension' ? source.extensionId.value : undefined;
+		const impl = entry.impl;
+		const registration = impl?.studioExtension?.registrationId;
+		this.registered = () => entry.impl;
+		const matchesOwner = (candidate: IToolImpl) => !!candidate.studioExtension?.registrationId
+			&& !!owner && ExtensionIdentifier.equals(owner, candidate.studioExtension.extensionId);
+		const parameters = JSON.stringify(dto.parameters);
+		const directory = session.workingDirectory?.toString();
+		const resource = context.sessionResource.toString();
+		this.validate = () => (this.sent || !interrupted()) && rule === getToolRule(configuration, '', identity)
+			&& dto.context === context && dto.toolId === toolId && dto.chatRequestId === chatRequestId && dto.callId === callId
+			&& JSON.stringify(dto.parameters) === parameters && modelId === request.modelId && dto.modelId === modelId
+			&& session === chat.getSession(context.sessionResource) && session.sessionResource.toString() === resource && context.sessionResource.toString() === resource
+			&& session.workingDirectory?.toString() === directory && context.workingDirectory?.toString() === directory
+			&& request === session.getRequests().at(-1) && request.id === chatRequestId && request.session === session
+			&& !request.shouldBeRemovedOnSend && !request.shouldBeBlocked.get() && request.response === response && !response.isCanceled && !response.isComplete
+			&& (!response.agent || response.agent.id === 'ai-studio.chat') && request.userSelectedTools?.[toolId] !== false
+			&& entry === lookup() && entry.data === call.tool && call.tool.id === toolId
+			&& (!impl || (entry.impl === impl && impl.studioExtension?.registrationId === registration))
+			&& (!this.isExtension || !entry.impl || matchesOwner(entry.impl))
+			&& source === call.tool.source && source.type === identity.type && ToolDataSource.toKey(source) === sourceKey && call.isCurrent();
+		this.check();
+		if (call.tool.studioProvider) {
+			if (!this.isExtension || !impl || !call.tool.inputSchema) { throw new CancellationError(); }
+			const issue = validateToolProviderInput(call.tool.inputSchema, dto.parameters);
+			if (issue) { throw new StudioToolError('invalidInput', issue); }
+		}
+	}
+
+	watchPolicy(cancel: () => void): IDisposable {
+		return this.configuration.onDidChangeConfiguration(event => {
+			if (event.affectsConfiguration(toolPermissionsSetting) && (!this.sent || !this.validate())) { cancel(); }
+		});
+	}
+
+	/** A completed invocation may no longer belong to this request or registration. */
+	readonly acceptsResult = (): boolean => this.sent && this.validate() && !!this.target?.();
+
+	readonly bindTarget = (isCurrent: () => boolean): void => {
+		if (this.isExtension || this.target) { throw new CancellationError(); }
+		this.target = isCurrent;
+	};
+
+	/** A static contribution may be activated lazily, only after host approval. */
+	bindExtension(): IToolImpl {
+		this.check();
+		const impl = this.registered();
+		const generation = impl?.studioExtension?.registrationId;
+		if (!this.isExtension || !this.approved || this.target || !impl || !generation) { throw new CancellationError(); }
+		this.target = () => this.registered() === impl && impl.studioExtension?.registrationId === generation;
+		return impl;
+	}
+
+	private check(requireTarget = false): void {
+		if (this.sent || !this.validate() || (requireTarget && !this.target?.())) { throw new CancellationError(); }
+	}
+
+	prepare(native: IPreparedToolInvocation | undefined): IPreparedToolInvocation {
+		this.check(!this.isExtension);
+		const { source, id } = this.call.tool;
+		// Use a read-only code block. The ordinary input editor can modify the
+		// approved parameters and an MCP App can initiate unrelated tool calls.
+		const visible = (value: string) => value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, c =>
+			c.split('').map(unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')).join(''));
+		const origin = source.type === 'extension' ? source.extensionId.value : ToolDataSource.toKey(source);
+		const provider = this.call.tool.studioProvider;
+		const message = new MarkdownString().appendMarkdown('**').appendText(visible(provider?.name ?? source.label)).appendMarkdown('**　')
+			.appendText(visible(origin));
+		if (provider) { message.appendText('\n声明能力　' + studioProviderCapabilities(provider)); }
+		message.appendCodeblock('json', JSON.stringify(this.dto.parameters, undefined, 2)
+				.replace(/[\p{Cf}\u2028\u2029]/gu, visible));
+		const disclaimer = new MarkdownString().appendText(localize('studio.external.approvalNotice', '允许后会发送以上参数。工具可能修改文件或联网，跳过则不会调用。'));
+		return {
+			invocationMessage: localize('studio.mcp.running', '调用 {0}', visible(id)),
+			pastTenseMessage: this.isExtension ? localize('studio.extension.finished', '扩展工具 {0}', visible(id)) : localize('studio.mcp.finished', 'MCP 工具 {0}', visible(id)),
+			originMessage: native?.originMessage,
+			confirmationMessages: {
+				title: new MarkdownString().appendText(localize('studio.mcp.approvalTitle', '允许本次调用 {0}？', visible(id))),
+				message, disclaimer, allowAutoConfirm: false, confirmResults: native?.confirmationMessages?.confirmResults,
+			},
+		};
+	}
+
+	confirm(reason: ConfirmedReason, invocation: IChatToolInvocation): void {
+		this.check(!this.isExtension);
+		const state = invocation.state.get();
+		if (this.approved || reason.type !== ToolConfirmKind.UserAction || reason.selectedButton || invocation.toolSpecificData
+			|| state.type !== IChatToolInvocation.StateKind.Executing || state.confirmed !== reason || state.parameters !== this.dto.parameters
+			|| invocation.toolId !== this.dto.toolId || invocation.toolCallId !== this.dto.callId || invocation.source !== this.call.tool.source) {
+			throw new CancellationError();
+		}
+		this.approved = true;
+		this.call.onApproval?.('approved');
+	}
+
+	readonly dispatch = (): void => {
+		this.check(true);
+		if (!this.approved) { throw new CancellationError(); }
+		this.sent = true;
+		this.call.onDispatch?.();
+	};
+}
+
+/** Dismiss only this invocation's pending approval. After execution, withhold the result instead of denying the call. */
+export function awaitToolApproval(invocation: IChatToolInvocation, token: CancellationToken, phase: 'execute' | 'share', signal?: AbortSignal): Promise<ConfirmedReason> {
+	const wait = phase === 'execute' ? IChatToolInvocation.awaitConfirmation : IChatToolInvocation.awaitPostConfirmation;
+	if (!signal) { return wait(invocation, token); }
+	const interrupted: ConfirmedReason = { type: phase === 'execute' ? ToolConfirmKind.Denied : ToolConfirmKind.Skipped };
+	const dismiss = () => IChatToolInvocation.confirmWith(invocation, interrupted);
+	if (signal.aborted) { dismiss(); }
+	else { signal.addEventListener('abort', dismiss, { once: true }); }
+	return wait(invocation, token)
+		.then(reason => signal.aborted && !token.isCancellationRequested ? interrupted : reason)
+		.finally(() => signal.removeEventListener('abort', dismiss));
+}
 
 export function createToolInputUri(toolCallId: string): URI {
 	return URI.from({ scheme: Schemas.inMemory, path: `/lm/tool/${toolCallId}/tool_input.json` });

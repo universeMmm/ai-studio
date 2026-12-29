@@ -37,8 +37,8 @@ await fs.writeFile(path.join(profile, 'User', 'settings.json'), JSON.stringify({
 	'ai.apiType': 'openai', 'ai.apiBase': `http://127.0.0.1:${server.address().port}/v1`, 'ai.modelId': 'fixture',
 	'ai.index.enabled': false, 'ai.index.requestInterval': 0, 'ai.index.batchSize': 16,
 }));
-async function launch() {
-	app = await launchDesktop(workspace, profile, path.join(tmp, 'extensions'));
+async function launch(root = workspace) {
+	app = await launchDesktop(root, profile, path.join(tmp, 'extensions'));
 	page = await app.firstWindow(); page.setDefaultTimeout(60000);
 	page.on('pageerror', error => report.errors.push(error.message));
 	page.on('console', message => { if (message.type() === 'error' || message.text().includes('[AIIndexService]') || message.text().includes('[AIModelService]')) { report.errors.push(message.text()); } });
@@ -64,6 +64,77 @@ async function idle(files) {
 async function until(condition) {
 	const deadline = Date.now() + 20000;
 	while (!condition()) { assert.ok(Date.now() < deadline, 'condition timed out: ' + stage); await new Promise(resolve => setTimeout(resolve, 20)); }
+}
+
+async function checkSiblingExcludes() {
+	stage = 'sibling exclusions: separate multi-root workspace';
+	await setting('ai.index.enabled', false);
+	await app.close(); app = undefined;
+	const first = path.join(tmp, 'first'), second = path.join(tmp, 'second');
+	const fixture = path.join(tmp, 'siblings.code-workspace');
+	await Promise.all([fs.mkdir(first), fs.mkdir(second)]);
+	await fs.writeFile(fixture, JSON.stringify({ folders: [{ path: first }, { path: second }] }));
+	for (const file of ['first/app.js', 'first/other.js', 'second/app.js']) {
+		await fs.writeFile(path.join(tmp, file), 'export const generated = ' + JSON.stringify(file) + ';\n');
+	}
+	await launch(fixture);
+	await page.evaluate(async () => {
+		const base = location.href.split('/out/')[0] + '/out/';
+		const [contributions, query, search, workspace] = await Promise.all([
+			import(base + 'vs/workbench/common/contributions.js'), import(base + 'vs/workbench/services/search/common/queryBuilder.js'),
+			import(base + 'vs/workbench/services/search/common/search.js'), import(base + 'vs/platform/workspace/common/workspace.js'),
+		]);
+		const services = contributions.WorkbenchContributionsRegistry.INSTANCE.instantiationService;
+		const builder = services.createInstance(query.QueryBuilder);
+		const f = window.indexFixture;
+		const [files, context] = services.invokeFunction(accessor => [accessor.get(search.ISearchService), accessor.get(workspace.IWorkspaceContextService)]);
+		const names = paths => paths.map(file => file.replace(/\\/g, '/').split('/').slice(-2).join('/')).sort();
+		f.indexed = () => names([...f.index.indexes.values()].flatMap(({ builder }) => [...(builder.getStore()?.filePaths ?? [])]));
+		f.workbenchFiles = async () => {
+			// An exact filePattern intentionally bypasses sibling filtering in file search.
+			const query = builder.file(context.getWorkspace().folders, { filePattern: '' });
+			const result = await files.fileSearch(query);
+			if (result.limitHit) { throw new Error('Unexpectedly truncated workbench file search'); }
+			return names(result.results.map(hit => hit.resource.fsPath));
+		};
+	});
+	const rule = { '**/*.js': { when: '$(basename).ts' } };
+	await setting('files.exclude', rule);
+	const comparisons = report.siblingComparisons = [];
+	const embedded = () => report.requests.reduce((sum, request) => sum + request.size, 0);
+	let previous = embedded();
+	async function compare(label, expectedFirst, expectedInputs) {
+		stage = 'sibling exclusions: ' + label;
+		const expected = [...expectedFirst.map(name => 'first/' + name), 'second/app.js'].sort();
+		await page.waitForFunction(expected => {
+			const f = window.indexFixture;
+			return f.index.stats.state === 'error' || f.index.isReady && f.index.stats.state === 'idle' && JSON.stringify(f.indexed()) === JSON.stringify(expected);
+		}, expected);
+		await idle(expected.length);
+		const result = await page.evaluate(async () => {
+			const f = window.indexFixture;
+			return { workbench: await f.workbenchFiles(), index: f.indexed() };
+		});
+		const inputs = embedded() - previous;
+		comparisons.push({ label, ...result, inputs });
+		assert.deepEqual(result.workbench, expected);
+		assert.deepEqual(result.index, result.workbench);
+		assert.equal(inputs, expectedInputs, 'unrelated files must reuse embeddings');
+		previous = embedded();
+	}
+	await setting('ai.index.enabled', true);
+	await compare('initial', ['app.js', 'other.js'], 3);
+	await fs.writeFile(path.join(first, 'app.ts'), 'export const source = true;\n');
+	await compare('added', ['app.ts', 'other.js'], 1);
+	await fs.rename(path.join(first, 'app.ts'), path.join(first, 'other.ts'));
+	await compare('renamed', ['app.js', 'other.ts'], 2);
+	await setting('search.exclude', { '**/*.js': false });
+	await compare('override', ['app.js', 'other.js', 'other.ts'], 1);
+	await setting('search.exclude', rule);
+	await compare('restored', ['app.js', 'other.ts'], 0);
+	await fs.unlink(path.join(first, 'other.ts'));
+	await compare('deleted', ['app.js', 'other.js'], 1);
+	report.checks.siblingExclusions = true;
 }
 try {
 	stage = 'initial disabled state'; await launch();
@@ -150,6 +221,7 @@ try {
 	stage = 'configured limit'; await setting('ai.index.maxFiles', 100); await idle(100);
 	assert.equal(await page.evaluate(() => window.indexFixture.index.stats.limited), true);
 	report.checks.fileLimit = true;
+	await checkSiblingExcludes();
 
 	report.pass = true;
 } catch (error) {

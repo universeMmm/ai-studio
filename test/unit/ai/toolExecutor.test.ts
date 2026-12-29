@@ -7,8 +7,12 @@
  *  AI Studio - Tool Executor Tests (Safety + Dispatch)
  *--------------------------------------------------------------------------------------------*/
 
+import { TaskEditHistory } from '../../../src/vs/platform/ai/common/taskEditHistory.js';
+import { AgentExecution } from '../../../src/vs/platform/ai/common/agentExecution.js';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'fs/promises';
 import { runAICommand } from '../../../src/vs/platform/ai/node/commandRunner.js';
+import type { NativeFileRequest } from '../../../src/vs/platform/ai/common/nativeFileRequest.js';
+import { operateWorkspaceFile } from '../../../src/vs/platform/ai/node/workspaceFile.js';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { randomUUID } from 'crypto';
@@ -16,15 +20,25 @@ import { restoreRollbackFile } from '../../../src/vs/platform/ai/node/restoreRol
 import * as assert from 'assert';
 
 import { VSBuffer, encodeBase64 } from '../../../src/vs/base/common/buffer.js';
+import { DeferredPromise } from '../../../src/vs/base/common/async.js';
+import { OperatingSystem } from '../../../src/vs/base/common/platform.js';
 import { URI } from '../../../src/vs/base/common/uri.js';
 import { Emitter, Event } from '../../../src/vs/base/common/event.js';
 import { DisposableStore } from '../../../src/vs/base/common/lifecycle.js';
 import { ChannelClient, ChannelServer } from '../../../src/vs/base/parts/ipc/common/ipc.js';
 import { upcastPartial, upcastDeepPartial } from '../../../src/vs/base/test/common/mock.js';
+import type { IAIIndexService } from '../../../src/vs/platform/ai/browser/aiIndexService.js';
+import type { IConfigurationService, IConfigurationValue } from '../../../src/vs/platform/configuration/common/configuration.js';
+import type { IWorkspaceContextService } from '../../../src/vs/platform/workspace/common/workspace.js';
+import type { IDiffStore } from '../../../src/vs/workbench/contrib/aiDiffApply/browser/diffStore.js';
 import { FileService } from '../../../src/vs/platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../src/vs/platform/files/common/inMemoryFilesystemProvider.js';
 import { DiskFileSystemProvider } from '../../../src/vs/platform/files/node/diskFileSystemProvider.js';
 import { NullLogService } from '../../../src/vs/platform/log/common/log.js';
+import { type IMarker, type IMarkerService, MarkerSeverity } from '../../../src/vs/platform/markers/common/markers.js';
+import type { AIStudioCommandResult } from '../../../src/vs/platform/ai/common/desktopIpc.js';
+import { TaskManager } from '../../../src/vs/platform/ai/common/taskManager.js';
+import type { ToolCheck } from '../../../src/vs/platform/ai/common/toolCheck.js';
 import type { AIMessageContent } from '../../../src/vs/platform/ai/common/aiTypes.js';
 import { ToolExecutor, isCommandSafe } from '../../../src/vs/platform/ai/browser/toolExecutor.js';
 
@@ -135,11 +149,196 @@ suite('ToolExecutor — file and network tools', () => {
 		await Promise.all(roots.map(root => files.createFolder(root)));
 		failDiff = false;
 		controller = new AbortController();
-		tool = new ToolExecutor(files, log, upcastPartial({ addGroup() { if (failDiff) { throw Error('diff failed'); } } }),
-			upcastPartial({}), upcastPartial({}), upcastDeepPartial({ getWorkspace: () => ({ folders: roots.map(uri => ({ uri })) }) }),
-			upcastPartial({ getValue: () => undefined, inspect: () => ({}) }), controller.signal);
+		tool = new ToolExecutor(files, log, upcastPartial<IDiffStore>({ taskHistory: new TaskEditHistory(), addGroup() { if (failDiff) { throw Error('diff failed'); } } }),
+			upcastPartial({}), upcastPartial({}), upcastDeepPartial<IWorkspaceContextService>({ getWorkspace: () => ({ folders: roots.map(uri => ({ uri })) }) }),
+			upcastPartial<IConfigurationService>({ inspect: () => ({}) }), controller.signal,
+			undefined, undefined, undefined, async () => 'one');
 	});
 	teardown(() => { files.dispose(); disk.dispose(); });
+
+	test('file tools cannot persist a rule on behalf of an ordinary or delegated task', async () => {
+		for (const path of ['AGENT.md', 'src/agents.md', 'CLAUDE.md', '.ai-studio/rules/docs.md', 'AISTUDIO.md', 'C:\\Repo\\Agent.md']) {
+			for (const [name, args] of [
+				['write_file', { path, content: 'X' }], ['edit_file', { path, old_string: 'A', new_string: 'X' }],
+				['delete_file', { path }], ['run_command', { command: 'pwd', stdoutFile: path }],
+			] as const) {
+				const result = await tool.executeCall(name, args);
+				assert.equal(result.outcome, 'denied');
+				assert.match(result.text, /规则文件/);
+			}
+		}
+		const file = URI.joinPath(roots[0], 'AGENT.md');
+		await files.writeFile(file, VSBuffer.fromString('rule'));
+		assert.equal((await tool.executeCall('read_file', { path: file.fsPath })).outcome, 'success');
+		assert.equal((await tool.executeCall('write_file', { path: URI.joinPath(roots[0], 'agent.md.example').fsPath, content: 'X' })).outcome, 'success');
+	});
+
+	suite('structured checks', () => {
+		const target = URI.joinPath(roots[0], 'parser.ts');
+		let markers: IMarker[];
+		let tasks: TaskManager;
+		let checks: ToolCheck[];
+		let original: PropertyDescriptor | undefined;
+		let execute: () => AIStudioCommandResult | Promise<AIStudioCommandResult>;
+		let unavailable: boolean;
+		const record = (check: ToolCheck) => { checks.push(check); };
+		const marker = (resource: URI, message = 'issue', severity = MarkerSeverity.Error): IMarker => ({
+			resource, message, severity, source: 'ts', owner: 'internal', startLineNumber: 4, startColumn: 7, endLineNumber: 4, endColumn: 8,
+		});
+		const create = (sandbox = 'required', delegated = false) => new ToolExecutor(
+			files, log, upcastPartial<IDiffStore>({ taskHistory: new TaskEditHistory(), addGroup() { } }),
+			upcastPartial({}), upcastPartial<IMarkerService>({ read: () => markers }),
+			upcastDeepPartial<IWorkspaceContextService>({ getWorkspace: () => ({ folders: roots.map(uri => ({ uri })) }) }),
+			upcastPartial<IConfigurationService>({ inspect: <T>(key: string) => ({ userValue: key === 'ai.commandSandbox' ? sandbox : undefined } as IConfigurationValue<T>) }),
+			controller.signal, tasks, undefined, undefined, async () => 'one', undefined, undefined, undefined, delegated ? { delegate: 'verification' } : undefined,
+		);
+
+		setup(async () => {
+			tasks = new TaskManager();
+			markers = [];
+			checks = [];
+			unavailable = false;
+			await files.createFile(target, VSBuffer.fromString('const a = 1;'));
+			tool = create();
+			execute = () => ({ stdout: 'test output', stderr: '', exitCode: 0 });
+			original = Object.getOwnPropertyDescriptor(globalThis, 'vscode');
+			Object.defineProperty(globalThis, 'vscode', { configurable: true, value: { ipcRenderer: {
+				async invoke(channel: string) {
+					if (channel === 'vscode:ai-studio:cancelExec') { return; }
+					if (channel === 'vscode:ai-studio:sandboxContext') {
+						if (unavailable) { throw new Error('unavailable'); }
+						return { appRoot: '/app', execPath: '/app/node', userHome: '/home', tempDir: '/tmp/command', os: OperatingSystem.Macintosh, arch: 'arm64', shell: '/bin/sh' };
+					}
+					assert.equal(channel, 'vscode:ai-studio:exec');
+					return execute();
+				},
+			} } });
+		});
+
+		teardown(() => {
+			if (original) { Object.defineProperty(globalThis, 'vscode', original); }
+			else { Reflect.deleteProperty(globalThis, 'vscode'); }
+		});
+
+		test('records real nonzero and zero exits, binding only verified tasks and preserving the original outcome', async () => {
+			const task = tasks.create('check', 'exercise');
+			const run = (command: string) => tool.executeCall('run_command', { command, taskId: task.id }, undefined, async () => true, 'same-id', record);
+			execute = () => ({ exitCode: 2, stderr: 'failure', stdout: 'PASS' });
+			assert.deepStrictEqual(await run('npm test'), { outcome: 'error', text: 'Sandboxed command failed (exit 2): failure' });
+			execute = () => ({ exitCode: 0, stderr: '', stdout: 'failed with exit 9' });
+			assert.deepStrictEqual(await run('npm test'), { outcome: 'success', text: 'failed with exit 9' });
+			assert.deepStrictEqual(checks, [2, 0].map(exitCode => ({
+				kind: 'command', cwd: roots[0].fsPath, sandbox: 'required', command: 'npm test', exitCode, test: true, taskId: task.id,
+			})));
+		});
+
+		test('unsandboxed commands report their actual scope and never infer a test from arguments or output', async () => {
+			const runner = create('off');
+			execute = () => ({ stdout: '', stderr: 'npm test', exitCode: 7 });
+			const result = await runner.executeCall('run_command', { command: 'echo npm test' }, undefined, async () => true, 'call', record);
+			assert.deepStrictEqual(result, { outcome: 'error', text: 'Command failed (exit 7): npm test' });
+			assert.deepStrictEqual(checks, [{ kind: 'command', command: 'echo npm test', cwd: roots[0].fsPath, exitCode: 7, sandbox: 'off', test: false }]);
+			execute = () => ({ stdout: 'ok', stderr: '', exitCode: 0 });
+			const unchanged = await runner.executeCall('run_command', { command: 'pwd' }, undefined, async () => true, 'other', () => { throw new Error('observer'); });
+			assert.deepStrictEqual(unchanged, { outcome: 'success', text: 'ok' });
+		});
+
+		test('denied, unavailable, timed-out, failed-to-launch and cancelled commands cannot generate an exit receipt', async () => {
+			const run = (allowed = true) => tool.executeCall('run_command', { command: 'npm test' }, undefined, async () => allowed, 'call', record);
+			assert.equal((await run(false)).outcome, 'denied');
+			unavailable = true;
+			assert.equal((await run()).code, 'studio.commandNotRun');
+			unavailable = false;
+			execute = () => ({ stdout: '', stderr: 'timeout', exitCode: -1 });
+			assert.equal((await run()).outcome, 'error');
+			execute = () => { throw new Error('launch failed'); };
+			assert.equal((await run()).outcome, 'error');
+			execute = () => { controller.abort(); return { stdout: 'late reply', stderr: '', exitCode: 0 }; };
+			assert.equal((await run()).outcome, 'cancelled');
+			assert.deepStrictEqual(checks, []);
+		});
+
+		test('capturing stdout is a file operation and never a test verification', async () => {
+			const result = await tool.executeCall('run_command', { command: 'npm test', stdoutFile: target.fsPath }, undefined, async () => true, 'call', record);
+			assert.equal(result.outcome, 'success', result.text);
+			assert.equal((await files.readFile(target)).value.toString(), 'test output');
+			assert.deepStrictEqual(checks, []);
+		});
+
+		test('concurrent calls with reused IDs cannot deliver evidence to a sibling or a delegate', async () => {
+			const pending = new DeferredPromise<AIStudioCommandResult>();
+			const entered = new DeferredPromise<void>();
+			const runner = create('off');
+			execute = () => { void entered.complete(); return pending.p; };
+			const command = runner.executeCall('run_command', { command: 'pwd' }, undefined, async () => true, 'call', record);
+			await entered.p;
+			const other: ToolCheck[] = [];
+			await runner.executeCall('read_lints', { path: 'parser.ts' }, undefined, undefined, 'call', check => other.push(check));
+			await create('off', true).executeCall('read_lints', { path: 'parser.ts' }, undefined, undefined, 'call', record);
+			assert.deepStrictEqual(checks, []);
+			assert.deepStrictEqual(other, [{ kind: 'diagnostics', path: target.fsPath, truncated: false, items: [] }]);
+			await pending.complete({ stdout: '', stderr: '', exitCode: 0 });
+			await command;
+			assert.deepStrictEqual(checks, [{ kind: 'command', cwd: roots[0].fsPath, sandbox: 'off', command: 'pwd', exitCode: 0, test: false }]);
+		});
+
+		test('file diagnostics include the authorized canonical path and positions, even for an empty recheck', async () => {
+			const alias = URI.joinPath(roots[0], 'alias.ts');
+			const resolvePath = files.realpath.bind(files);
+			files.realpath = uri => uri.path === alias.path ? Promise.resolve(target) : resolvePath(uri);
+			const run = () => tool.executeCall('read_lints', { path: 'alias.ts' }, undefined, undefined, 'lint', record);
+			markers = [marker(target), marker(target, 'note', MarkerSeverity.Warning), marker(target, 'hint', MarkerSeverity.Hint)];
+			assert.equal((await run()).text, '[ERROR] alias.ts:4:7 issue\n[WARN] alias.ts:4:7 note\n[INFO] alias.ts:4:7 hint');
+			markers = [];
+			assert.equal((await run()).text, 'No issues for alias.ts');
+			const position = { path: target.fsPath, line: 4, column: 7, source: 'ts' };
+			assert.deepStrictEqual(checks, [
+				{ kind: 'diagnostics', path: target.fsPath, truncated: false, items: [
+					{ ...position, severity: 'error', message: 'issue' },
+					{ ...position, severity: 'warning', message: 'note' },
+					{ ...position, severity: 'info', message: 'hint' },
+				] },
+				{ kind: 'diagnostics', path: target.fsPath, truncated: false, items: [] },
+			]);
+		});
+
+		test('workspace diagnostics count only authorized local results, without revealing filtered markers', async () => {
+			const run = () => tool.executeCall('read_lints', {}, undefined, undefined, 'lint', record);
+			markers = [
+				...Array.from({ length: 50 }, (_, i) => marker(target, 'issue-' + i)),
+				marker(URI.file('/outside.ts'), 'PRIVATE'),
+				marker(URI.joinPath(roots[0], '.env'), 'PRIVATE'),
+				marker(target.with({ scheme: 'vscode-remote' }), 'PRIVATE'),
+				marker(target.with({ query: 'version' }), 'PRIVATE'),
+				marker(target.with({ authority: 'remote' }), 'PRIVATE'),
+			];
+			const before = await run();
+			assert.equal(before.text.split('\n').length, 50);
+			assert.ok(!before.text.includes('PRIVATE'));
+			markers.push(marker(target, 'issue-51'));
+			assert.deepStrictEqual(await run(), before);
+			assert.ok(!JSON.stringify(checks).includes('PRIVATE'));
+			assert.deepStrictEqual(checks.map(check => check.kind === 'diagnostics' && [check.path, check.items.length, check.truncated]), [
+				[undefined, 50, false], [undefined, 50, true],
+			]);
+		});
+
+		test('a bounded diagnostic receipt never clips the original tool response or leaks a denied path', async () => {
+			const message = 'x'.repeat(511) + '😀' + 'tail';
+			markers = [marker(target, message), ...Array.from({ length: 50 }, (_, i) => marker(target, 'item-' + i))];
+			const run = (path: string) => tool.executeCall('read_lints', { path }, undefined, undefined, 'lint', record);
+			const result = await run('parser.ts');
+			assert.ok(result.text.includes(message) && result.text.endsWith('item-49'));
+			assert.equal((await run('.env')).outcome, 'denied');
+			controller.abort();
+			assert.equal((await run('parser.ts')).outcome, 'cancelled');
+			assert.equal(checks.length, 1);
+			const [check] = checks;
+			assert.ok(check.kind === 'diagnostics' && check.truncated);
+			assert.equal(check.items.length, 50);
+			assert.ok(check.items[0].message.length <= 512 && check.items[0].message.isWellFormed());
+		});
+	});
 
 	test('restores original bytes and removes newly created file when diff recording fails', async () => {
 		const original = VSBuffer.fromString('first\r\nline\r\n');
@@ -225,8 +424,8 @@ suite('ToolExecutor — file and network tools', () => {
 
 	test('workspace approval settings cannot relax the user command policy', async () => {
 		const guarded = new ToolExecutor(files, log, upcastPartial({}), upcastPartial({}), upcastPartial({}),
-			upcastDeepPartial({ getWorkspace: () => ({ folders: roots.map(uri => ({ uri })) }) }),
-			upcastPartial({ getValue: () => 'none', inspect: () => ({ userValue: 'all', workspaceValue: 'none', value: 'none' }) }));
+			upcastDeepPartial<IWorkspaceContextService>({ getWorkspace: () => ({ folders: roots.map(uri => ({ uri })) }) }),
+			upcastPartial<IConfigurationService>({ getValue: <T>() => 'none' as T, inspect: <T>() => ({ userValue: 'all', workspaceValue: 'none', value: 'none' } as IConfigurationValue<T>) }));
 		let confirmations = 0;
 		const result = await guarded.executeCall('run_command', { command: 'echo hello' }, undefined, async () => {
 			confirmations++;
@@ -239,8 +438,8 @@ suite('ToolExecutor — file and network tools', () => {
 
 	test('disabling sandbox requires approval even when command approval is set to none', async () => {
 		const guarded = new ToolExecutor(files, log, upcastPartial({}), upcastPartial({}), upcastPartial({}),
-			upcastDeepPartial({ getWorkspace: () => ({ folders: roots.map(uri => ({ uri })) }) }),
-			upcastPartial({ inspect: (key: string) => ({ userValue: key === 'ai.commandSandbox' ? 'off' : 'none' }) }));
+			upcastDeepPartial<IWorkspaceContextService>({ getWorkspace: () => ({ folders: roots.map(uri => ({ uri })) }) }),
+			upcastPartial<IConfigurationService>({ inspect: <T>(key: string) => ({ userValue: key === 'ai.commandSandbox' ? 'off' : 'none' } as IConfigurationValue<T>) }));
 		const denied = await guarded.executeCall('run_command', { command: 'echo hello' });
 		assert.equal(denied.outcome, 'denied'); assert.match(denied.text, /REQUIRES_APPROVAL/);
 	});
@@ -320,6 +519,7 @@ suite('ToolExecutor — file and network tools', () => {
 							cancelledId = payload;
 							cancelFetch(new Error('Tool execution cancelled'));
 						}
+						return undefined;
 					}
 				}
 			}
@@ -373,10 +573,11 @@ suite('ToolExecutor — real filesystem boundaries', () => {
 			listen: () => Event.None,
 		});
 		files.realpath = async resource => resource.with({ path: await client.getChannel('disk').call<string>('realpath', resource.fsPath) });
-		tool = new ToolExecutor(files, log, upcastPartial({ addGroup() { } }),
-			upcastPartial({ search: async () => [] }), upcastPartial({ read: () => [] }),
-			upcastDeepPartial({ getWorkspace: () => ({ folders: roots.map(uri => ({ uri })) }) }),
-			upcastPartial({ getValue: () => undefined, inspect: () => ({}) }));
+		tool = new ToolExecutor(files, log, upcastPartial<IDiffStore>({ taskHistory: new TaskEditHistory(), addGroup() { } }),
+			upcastPartial<IAIIndexService>({ search: async () => [] }), upcastPartial<ConstructorParameters<typeof ToolExecutor>[4]>({ read: () => [] }),
+			upcastDeepPartial<IWorkspaceContextService>({ getWorkspace: () => ({ folders: roots.map(uri => ({ uri })) }) }),
+			upcastPartial<IConfigurationService>({ inspect: () => ({}) }),
+			undefined, undefined, undefined, undefined, async () => 'one');
 		spawned.length = 0;
 		originalVscode = Object.getOwnPropertyDescriptor(globalThis, 'vscode');
 		Object.defineProperty(globalThis, 'vscode', {
@@ -396,6 +597,86 @@ suite('ToolExecutor — real filesystem boundaries', () => {
 		else { Reflect.deleteProperty(globalThis, 'vscode'); }
 		ipc.dispose(); files.dispose(); disk.dispose();
 		await rm(directory, { recursive: true, force: true });
+	});
+
+	function scopedTool(selected = roots[1], sandbox = 'required') {
+		const control = new AgentExecution('chat', 'turn', () => { });
+		control.restrictProject(selected);
+		const scoped = new ToolExecutor(files, log, upcastPartial<IDiffStore>({ taskHistory: new TaskEditHistory(), addGroup() { } }),
+			upcastPartial<IAIIndexService>({ search: async () => assert.fail('project-local search must not query the workspace index') }),
+			upcastPartial<ConstructorParameters<typeof ToolExecutor>[4]>({ read: () => [] }),
+			upcastDeepPartial<IWorkspaceContextService>({ getWorkspace: () => ({ folders: roots.map((uri, i) => ({ uri, name: i ? '乙' : '甲' })) }) }),
+			upcastPartial<IConfigurationService>({ inspect: <T>(key: string) => ({ userValue: key === 'ai.commandSandbox' ? sandbox : undefined } as IConfigurationValue<T>) }),
+			new AbortController().signal, undefined, undefined, undefined, async () => assert.fail('unexpected prompt'), undefined, undefined, undefined,
+			{ sessionId: 'chat', requestId: 'turn', control });
+		return { scoped, control };
+	}
+
+	test('selected project confines relative paths, sibling names, absolute files, links and supplemented requests', async () => {
+		const { scoped, control } = scopedTool();
+		const sibling = join(roots[0].fsPath, 'src', 'parser.ts');
+		const selected = join(roots[1].fsPath, 'src', 'parser.ts');
+		for (const project of roots) { await mkdir(join(project.fsPath, 'src')); }
+		await writeFile(sibling, 'sibling bytes');
+		await writeFile(selected, 'chosen bytes');
+		await symlink(sibling, join(roots[1].fsPath, 'link.ts'), 'file');
+		assert.match(await scoped.execute('read_file', { path: 'src/parser.ts' }), /chosen bytes/);
+		assert.match(await scoped.execute('read_file', { path: '乙\/src/parser.ts' }), /chosen bytes/);
+		assert.equal((await scoped.executeCall('write_file', { path: 'src/parser.ts', content: 'new bytes' })).outcome, 'success');
+		for (const path of ['甲/src/parser.ts', './甲/src/parser.ts', 'one/src/parser.ts', sibling, 'link.ts']) {
+			for (const name of ['read_file', 'write_file']) {
+				const result = await scoped.executeCall(name, { path, content: 'unexpected' });
+				assert.equal(result.outcome, 'denied', result.text);
+				assert.doesNotMatch(result.text, /sibling bytes/);
+			}
+		}
+		const id = control.snapshot.id;
+		control.pause(id);
+		const waiting = control.checkpoint(new AbortController().signal);
+		control.resume(id, { text: '修改甲/src/parser.ts' });
+		await waiting;
+		assert.equal((await scoped.executeCall('write_file', { path: '甲/src/parser.ts', content: 'unexpected' })).outcome, 'denied');
+		assert.equal(await readFile(selected, 'utf8'), 'new bytes');
+		assert.equal(await readFile(sibling, 'utf8'), 'sibling bytes');
+		assert.equal(await files.exists(URI.joinPath(roots[1], '甲')), false);
+		assert.equal(spawned.length, 0);
+	});
+
+	test('project-bound searches never enter a sibling or invoke the shared semantic index', async () => {
+		const { scoped } = scopedTool();
+		await writeFile(join(roots[0].fsPath, 'other.txt'), 'needle sibling');
+		await writeFile(join(roots[1].fsPath, 'chosen.txt'), 'needle selected');
+		assert.match(await scoped.execute('search_content', { pattern: 'needle' }), /needle selected/);
+		assert.equal(await scoped.execute('search_files', { pattern: '*.txt' }), 'chosen.txt');
+		const result = await scoped.execute('search_pattern', { rg_args: 'needle' });
+		assert.match(result, /needle selected/);
+		assert.doesNotMatch(result, /sibling/);
+		assert.ok(spawned.length >= 3 && spawned.every(call => call.cwd === roots[1].fsPath));
+		const count = spawned.length;
+		assert.equal((await scoped.executeCall('search_pattern', { rg_args: 'needle 甲/file' })).outcome, 'denied');
+		assert.equal(spawned.length, count);
+	});
+
+	test('nested workspaces reject cross-project files and broad operations while individual parent files remain available', async () => {
+		roots[1] = URI.joinPath(roots[0], 'nested');
+		await mkdir(roots[1].fsPath);
+		await mkdir(join(roots[0].fsPath, 'src'));
+		await writeFile(join(roots[0].fsPath, 'src', 'outer.txt'), 'outer');
+		await writeFile(join(roots[1].fsPath, 'inner.txt'), 'inner');
+		const { scoped } = scopedTool(roots[0]);
+		assert.match(await scoped.execute('read_file', { path: 'src/outer.txt' }), /outer/);
+		assert.equal((await scoped.executeCall('read_file', { path: URI.joinPath(roots[1], 'inner.txt').fsPath })).outcome, 'denied');
+		assert.equal((await scoped.executeCall('search_files', { pattern: '*.txt' })).outcome, 'denied');
+		assert.equal((await scoped.executeCall('run_command', { command: 'pwd' })).outcome, 'denied');
+		assert.equal(spawned.length, 0);
+	});
+
+	test('an unsandboxed command cannot run in a project-bound multi-root request', async () => {
+		const { scoped } = scopedTool(roots[1], 'off');
+		let approvals = 0;
+		assert.equal((await scoped.executeCall('run_command', { command: 'pwd' }, undefined, async () => { approvals++; return true; })).outcome, 'denied');
+		assert.equal(approvals, 0);
+		assert.equal(spawned.length, 0);
 	});
 
 	test('rejects external file and directory symlinks across reading, editing, creating and searching', async () => {
@@ -483,6 +764,47 @@ suite('ToolExecutor — real filesystem boundaries', () => {
 			assert.strictEqual(result.outcome, 'success', result.text);
 			assert.strictEqual(await readFile(join(roots[0].fsPath, path), 'utf8'), 'new file');
 		}
+	});
+
+	test('native creation binds a missing alias to its real target and reports both early and late collisions', async function () {
+		if (!['darwin', 'linux'].includes(process.platform)) { this.skip(); }
+		const root = roots[0];
+		const helper = join(process.cwd(), '.build', 'ai-file', 'ai-file-' + process.platform + '-' + process.arch);
+		const calls: string[] = [];
+		const signal = new AbortController().signal;
+		const target = join(root.fsPath, 'src', 'parser.ts');
+		const late = join(root.fsPath, 'src', 'late.ts');
+		await mkdir(join(root.fsPath, 'src'));
+		await symlink('src', join(root.fsPath, 'alias'), 'dir');
+		Object.defineProperty(globalThis, 'vscode', { configurable: true, value: {
+			ipcRenderer: { async invoke(channel: string, request: NativeFileRequest) {
+				assert.equal(channel, 'vscode:ai-studio:workspaceFile');
+				calls.push(request.operation + ' ' + request.path);
+				if (request.operation === 'write' && request.path === 'src/late.ts') {
+					await writeFile(late, 'created after probe', { flag: 'wx' });
+				}
+				return operateWorkspaceFile([root], request, helper, signal);
+			} }
+		} });
+		const history = new TaskEditHistory();
+		const executor = new ToolExecutor(files, log, upcastPartial<IDiffStore>({ taskHistory: history, addGroup() { assert.fail('No changes expected'); } }),
+			upcastPartial<IAIIndexService>({}), upcastPartial<ConstructorParameters<typeof ToolExecutor>[4]>({ read: () => [] }),
+			upcastDeepPartial<IWorkspaceContextService>({ getWorkspace: () => ({ folders: [{ uri: root }] }) }),
+			upcastPartial<IConfigurationService>({ inspect: () => ({}) }), signal,
+			undefined, undefined, undefined, undefined, undefined, undefined, undefined, { sessionId: 'fixture', requestId: 'turn' },
+			{ _serviceBrand: undefined, useNative: true, isDirty: () => false, dirtyDocument: async () => undefined, review: async () => assert.fail('No review expected') });
+		assert.equal((await executor.executeCall('read_file', { path: 'alias/parser.ts' })).outcome, 'error');
+		await writeFile(target, 'created before write');
+		for (const path of ['src/parser.ts', 'src/late.ts', 'src/late.ts']) {
+			const result = await executor.executeCall('write_file', { path, content: 'unwanted' });
+			assert.equal(result.outcome, 'denied');
+			assert.match(result.text, /路径已存在.*未覆盖/);
+			assert.ok(!result.text.includes(root.fsPath));
+		}
+		assert.equal(await readFile(target, 'utf8'), 'created before write');
+		assert.equal(await readFile(late, 'utf8'), 'created after probe');
+		assert.deepEqual(calls, ['read src/parser.ts', 'probeParent src/parser.ts', 'read src/late.ts', 'probeParent src/late.ts', 'write src/late.ts', 'probeParent src/late.ts']);
+		assert.equal(history.describe('fixture', 'turn'), undefined);
 	});
 
 	test('permission and unknown realpath errors remain closed after IPC serialization', async () => {

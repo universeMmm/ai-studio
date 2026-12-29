@@ -14,6 +14,28 @@ suite('Actionbar', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('a synchronous refresh preserves focus only while it is still in the toolbar', () => {
+		const container = document.body.appendChild(document.createElement('div'));
+		const input = document.body.appendChild(document.createElement('input'));
+		try {
+			const bar = store.add(new ActionBar(container));
+			const action = store.add(new Action('restore', 'Restore'));
+			bar.push(action);
+			bar.focus(0);
+			bar.clear();
+			bar.push(action);
+			assert.ok(bar.isFocused(0));
+
+			input.focus();
+			bar.clear();
+			bar.push(action);
+			assert.strictEqual(document.activeElement, input);
+		} finally {
+			input.remove();
+			container.remove();
+		}
+	});
+
 	test('prepareActions()', function () {
 		const a1 = new Separator();
 		const a2 = new Separator();

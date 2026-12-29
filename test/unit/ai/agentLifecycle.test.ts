@@ -18,10 +18,10 @@ suite('Agent lifecycle', () => {
 		const loading = new DeferredPromise<void>();
 		const proceed = new DeferredPromise<void>();
 		const history = deps.fileService.resolve.bind(deps.fileService);
-		deps.fileService.resolve = async (...args: Parameters<typeof history>) => {
+		deps.fileService.resolve = async (resource, options = {}) => {
 			await loading.complete();
 			await proceed.p;
-			return history(...args);
+			return history(resource, { ...options, resolveMetadata: true });
 		};
 		let streams = 0;
 		deps.aiModelService.streamChat = () => { streams++; return new AbortController(); };

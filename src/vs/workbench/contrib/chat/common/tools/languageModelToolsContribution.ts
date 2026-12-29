@@ -228,16 +228,16 @@ export class LanguageModelToolsExtensionPointHandler implements IWorkbenchContri
 						continue;
 					}
 
-					if ((rawTool.name.startsWith('copilot_') || rawTool.name.startsWith('vscode_')) && !isProposedApiEnabled(extension.description, 'chatParticipantPrivate')) {
+					if ((rawTool.name.startsWith('copilot_') || rawTool.name.startsWith('vscode_')) && !extension.description.enabledApiProposals?.includes('chatParticipantPrivate')) {
 						extension.collector.error(`Extension '${extension.description.identifier.value}' CANNOT register tool with name starting with "vscode_" or "copilot_"`);
 						continue;
 					}
 
-					if (rawTool.tags?.some(tag => tag.startsWith('copilot_') || tag.startsWith('vscode_')) && !isProposedApiEnabled(extension.description, 'chatParticipantPrivate')) {
+					if (rawTool.tags?.some(tag => tag.startsWith('copilot_') || tag.startsWith('vscode_')) && !extension.description.enabledApiProposals?.includes('chatParticipantPrivate')) {
 						extension.collector.error(`Extension '${extension.description.identifier.value}' CANNOT register tool with tags starting with "vscode_" or "copilot_"`);
 					}
 
-					if (rawTool.legacyToolReferenceFullNames && !isProposedApiEnabled(extension.description, 'chatParticipantPrivate')) {
+					if (rawTool.legacyToolReferenceFullNames && !extension.description.enabledApiProposals?.includes('chatParticipantPrivate')) {
 						extension.collector.error(`Extension '${extension.description.identifier.value}' CANNOT use 'legacyToolReferenceFullNames' without the 'chatParticipantPrivate' API proposal enabled`);
 						continue;
 					}
@@ -256,10 +256,11 @@ export class LanguageModelToolsExtensionPointHandler implements IWorkbenchContri
 						};
 					}
 
-					// If OSS and the product.json is not set up, fall back to checking api proposal
+					// If OSS and the product.json is not set up, check the actual private proposal. Other proposals such as
+					// languageModelToolResultAudience do not make a third-party tool internal.
 					const isBuiltinTool = productService.defaultChatAgent?.chatExtensionId ?
 						ExtensionIdentifier.equals(extension.description.identifier, productService.defaultChatAgent.chatExtensionId) :
-						isProposedApiEnabled(extension.description, 'chatParticipantPrivate');
+						extension.description.enabledApiProposals?.includes('chatParticipantPrivate');
 
 					const source: ToolDataSource = isBuiltinTool
 						? ToolDataSource.Internal
@@ -267,6 +268,7 @@ export class LanguageModelToolsExtensionPointHandler implements IWorkbenchContri
 
 					const tool: IToolData = {
 						...rawTool,
+						studioProvider: undefined,
 						source,
 						inputSchema: rawTool.inputSchema,
 						id: rawTool.name,
@@ -301,7 +303,7 @@ export class LanguageModelToolsExtensionPointHandler implements IWorkbenchContri
 
 				const isBuiltinTool = productService.defaultChatAgent?.chatExtensionId ?
 					ExtensionIdentifier.equals(extension.description.identifier, productService.defaultChatAgent.chatExtensionId) :
-					isProposedApiEnabled(extension.description, 'chatParticipantPrivate');
+					extension.description.enabledApiProposals?.includes('chatParticipantPrivate');
 
 				const source: ToolDataSource = isBuiltinTool
 					? ToolDataSource.Internal

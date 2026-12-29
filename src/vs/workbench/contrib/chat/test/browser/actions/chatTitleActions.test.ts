@@ -15,6 +15,7 @@ import { IDialogService, IConfirmation, IConfirmationResult } from '../../../../
 import { ServiceIdentifier } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IChatWidgetService, IChatWidget, IChatAccessibilityService } from '../../../browser/chat.js';
+import { toFileVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
 import { IChatEditingSession, IModifiedFileEntry } from '../../../common/editing/chatEditingService.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { IChatModel, IChatRequestModel } from '../../../common/model/chatModel.js';
@@ -150,6 +151,35 @@ suite('RetryChatAction', () => {
 
 		assert.ok(resendCalled, 'resendRequest should have been called');
 		assert.ok(acceptRequestCalled, 'acceptRequest should have been called');
+	});
+
+	test('missing PDF page receipt prevents edit snapshot restoration before retry', async () => {
+		const sessionResource = URI.parse('test://session');
+		const requestId = 'pdf-without-receipt';
+		const request = {
+			...createMockRequest(requestId),
+			session: { sessionResource },
+			attachedContext: [{ ...toFileVariableEntry(URI.file('/project/source.pdf')), pdfRange: { start: 2, end: 2 } }],
+			response: { agent: { id: 'ai-studio.chat' }, isComplete: true },
+		} as IChatRequestModel;
+		let prompted = false;
+		const session = createMockEditingSession([]);
+		const response = createMockResponseVM(sessionResource, requestId);
+		session.restoreSnapshot = async () => assert.fail('must not restore an editing snapshot');
+		instantiationService.set(IChatService, new class extends MockChatService {
+			override getSession() { return { getRequests: () => [request] } as IChatModel; }
+			override async resendRequest() { assert.fail('must not submit the request'); }
+		});
+		instantiationService.set(IChatWidgetService, new class extends MockChatWidgetService {
+			override getWidgetBySessionResource() { return createMockWidget(ChatModeKind.Edit, session, response) as IChatWidget; }
+		});
+		instantiationService.set(IConfigurationService, new TestConfigurationService());
+		instantiationService.stub(IChatAccessibilityService, { acceptRequest: () => assert.fail('must not announce a request') });
+		instantiationService.stub(IDialogService, { prompt: async () => { prompted = true; return { result: undefined }; } });
+		const command = CommandsRegistry.getCommand('workbench.action.chat.retry');
+		assert.ok(command);
+		await command.handler(instantiationService, response);
+		assert.strictEqual(prompted, true);
 	});
 
 	test('retry action should work with confirmation dialog (accessor used after await)', async () => {

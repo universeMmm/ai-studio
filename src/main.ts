@@ -34,6 +34,11 @@ perf.mark('code/didLoadMainBundle');
 const portable = configurePortable(product);
 
 const args = parseCLIArgs();
+// A background smoke run must not activate the user's desktop, even before
+// the first workbench window is created.
+if (process.platform === 'darwin' && process.env['VSCODE_DEV'] && args['enable-smoke-test-driver'] && process.env['VSCODE_TEST_BACKGROUND'] === '1') {
+	app.setActivationPolicy('prohibited');
+}
 // Configure static command line arguments
 const argvConfig = configureCommandlineSwitchesSync(args);
 // Enable sandbox globally unless

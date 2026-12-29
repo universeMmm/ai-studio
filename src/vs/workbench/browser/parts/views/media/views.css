@@ -68,6 +68,55 @@
 	display: none;
 }
 
+.monaco-workbench .tree-explorer-viewlet-tree-view .message:has(.tree-load-failure) {
+	box-sizing: border-box;
+	max-height: 100%;
+	padding: 12px 16px;
+	overflow: auto;
+}
+
+.monaco-workbench .tree-load-failure {
+	display: grid;
+	grid-template-columns: 16px minmax(0, 1fr);
+	gap: 10px 8px;
+	font-size: 13px;
+	line-height: 20px;
+	overflow-wrap: anywhere;
+}
+
+.monaco-workbench .tree-load-failure .codicon {
+	align-self: start;
+	margin-top: 2px;
+	color: var(--vscode-editorWarning-foreground);
+}
+
+.monaco-workbench .tree-load-failure button {
+	grid-column: 2;
+	justify-self: start;
+	min-height: 28px;
+	padding: 3px 12px;
+	border-radius: 7px;
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	color: var(--vscode-button-secondaryForeground);
+	background: var(--vscode-button-secondaryBackground);
+	font: inherit;
+	cursor: pointer;
+}
+
+.monaco-workbench .tree-load-failure button:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.monaco-workbench .tree-load-failure button[aria-disabled=true] {
+	cursor: progress;
+	color: var(--vscode-disabledForeground);
+}
+
+.monaco-workbench .tree-load-failure button:focus-visible {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
 .monaco-workbench .tree-explorer-viewlet-tree-view .customview-tree {
 	height: 100%;
 }

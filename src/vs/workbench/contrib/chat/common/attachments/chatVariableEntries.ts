@@ -12,6 +12,7 @@ import { IRange } from '../../../../../editor/common/core/range.js';
 import { IOffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
 import { isLocation, Location, SymbolKind } from '../../../../../editor/common/languages.js';
 import { localize } from '../../../../../nls.js';
+import type { StudioPdfRange } from '../../../../../platform/ai/common/studioPdf.js';
 import { MarkerSeverity, IMarker } from '../../../../../platform/markers/common/markers.js';
 import { ISCMHistoryItem } from '../../../scm/common/history.js';
 import { IChatContentReference } from '../chatService/chatService.js';
@@ -60,6 +61,8 @@ export interface IChatRequestDirectoryEntry extends IBaseChatRequestVariableEntr
 
 export interface IChatRequestFileEntry extends IBaseChatRequestVariableEntry {
 	kind: 'file';
+	/** Explicit, inclusive PDF pages. Never use the prompt's range as a page range. */
+	readonly pdfRange?: StudioPdfRange;
 }
 
 export const enum OmittedState {
@@ -276,6 +279,8 @@ export interface IElementVariableEntry extends IBaseChatRequestVariableEntry {
 
 export interface IPromptFileVariableEntry extends IBaseChatRequestVariableEntry {
 	readonly kind: 'promptFile';
+	/** A skill chosen for this turn must not become a sticky prompt in another conversation. */
+	readonly studioSkill?: true;
 	readonly value: URI;
 	readonly isRoot: boolean;
 	readonly originLabel?: string;
@@ -360,6 +365,18 @@ export interface IChatRequestDebugEventsVariableEntry extends IBaseChatRequestVa
 export interface IChatRequestSessionReferenceVariableEntry extends IBaseChatRequestVariableEntry {
 	readonly kind: 'sessionReference';
 	readonly value: URI;
+	/** Explicit local whole-session intent. Bare session references never imply permission to expand. */
+	readonly whole?: true;
+	/** Display only. The workspace identity lives in the scoped pointer, never in this label. */
+	readonly studioWorkspaceName?: string;
+	/** Offsets in the visible message, normalized to LF. Never persist the source text here. */
+	readonly excerpt?: {
+		readonly requestId: string;
+		readonly role: 'user' | 'assistant';
+		readonly start: number;
+		readonly end: number;
+		readonly digest: string;
+	};
 }
 
 export interface IBrowserViewVariableEntry extends IBaseChatRequestVariableEntry {

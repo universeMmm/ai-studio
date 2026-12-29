@@ -6,7 +6,8 @@
 import assert from 'assert';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
-import { Event } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
+import { hash } from '../../../../../../base/common/hash.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
@@ -16,6 +17,7 @@ import { assertSnapshot } from '../../../../../../base/test/common/snapshot.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
+import { InputRecorder } from '../../../../../../platform/ai/common/inputRecord.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -25,12 +27,16 @@ import { ServiceCollection } from '../../../../../../platform/instantiation/comm
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
-import { IStorageService, StorageScope, WillSaveStateReason } from '../../../../../../platform/storage/common/storage.js';
+import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IUserDataProfilesService, toUserDataProfile } from '../../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { testWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
+import { IWorkingCopyService } from '../../../../../services/workingCopy/common/workingCopyService.js';
+import { toFileVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
 import { NullWorkbenchAssignmentService } from '../../../../../services/assignment/test/common/nullAssignmentService.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IExtensionService, nullExtensionDescription } from '../../../../../services/extensions/common/extensions.js';
@@ -41,6 +47,7 @@ import { InMemoryTestFileService, mock, TestChatEntitlementService, TestContextS
 import { IMcpService } from '../../../../mcp/common/mcpTypes.js';
 import { TestMcpService } from '../../../../mcp/test/common/testMcpService.js';
 import { IChatVariablesService } from '../../../common/attachments/chatVariables.js';
+import { StudioSessionGrants } from '../../../common/attachments/studioSessionGrants.js';
 import { IChatDebugService } from '../../../common/chatDebugService.js';
 import { ChatDebugServiceImpl } from '../../../common/chatDebugServiceImpl.js';
 import { ChatRequestQueueKind, ChatSendResult, IChatFollowup, IChatModelReference, IChatProgress, IChatService, ResponseModelState } from '../../../common/chatService/chatService.js';
@@ -48,9 +55,9 @@ import { ChatService } from '../../../common/chatService/chatServiceImpl.js';
 import { ChatAgentLocation, ChatModeKind } from '../../../common/constants.js';
 import { ChatEditingSessionState, IChatEditingService, IChatEditingSession, IModifiedFileEntry, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
 import { ILanguageModelsService } from '../../../common/languageModels.js';
-import { ChatModel, IChatModel, IChatRequestVariableData, ISerializableChatData } from '../../../common/model/chatModel.js';
+import { ChatModel, IChatModel, IChatRequestVariableData, ISerializableChatData, serializeSendOptions } from '../../../common/model/chatModel.js';
 import { LocalChatSessionUri } from '../../../common/model/chatUri.js';
-import { ChatAgentService, IChatAgent, IChatAgentData, IChatAgentImplementation, IChatAgentService } from '../../../common/participants/chatAgents.js';
+import { ChatAgentService, IChatAgent, IChatAgentData, IChatAgentImplementation, IChatAgentRequest, IChatAgentService } from '../../../common/participants/chatAgents.js';
 import { ChatSlashCommandService, IChatSlashCommandService } from '../../../common/participants/chatSlashCommands.js';
 import { IConfiguredHooksInfo, IPromptsService } from '../../../common/promptSyntax/service/promptsService.js';
 import { ILanguageModelToolsService } from '../../../common/tools/languageModelToolsService.js';
@@ -609,10 +616,12 @@ suite('ChatService', () => {
 		const model = modelRef.object;
 
 		let disposed = false;
+		let deleted: boolean | undefined;
 		testDisposables.add(testService.onDidDisposeSession(e => {
 			for (const resource of e.sessionResources) {
 				if (resource.toString() === model.sessionResource.toString()) {
 					disposed = true;
+					deleted = testService.isLocalSessionDeleted(resource);
 				}
 			}
 		}));
@@ -620,6 +629,183 @@ suite('ChatService', () => {
 		modelRef.dispose();
 		await testService.waitForModelDisposals();
 		assert.strictEqual(disposed, true);
+		assert.strictEqual(deleted, false);
+		assert.strictEqual(createChatService().isLocalSessionDeleted(model.sessionResource), false);
+	});
+
+	suite('AI Studio slash selections', () => {
+		const agentId = 'ai-studio.chat';
+		const selection = { source: 'user', name: 'review', versions: ['a'.repeat(40)] } as const;
+		const text = '/user:review "src/a b.ts" $&';
+
+		function fixture(resultMarker?: unknown, historyProvider?: string) {
+			const requests: IChatAgentRequest[] = [];
+			const registration = testDisposables.add(chatAgentService.registerAgent(agentId, { ...getAgentData(agentId), isCore: true }));
+			testDisposables.add(chatAgentService.registerAgentImplementation(agentId, {
+				async invoke(request) {
+					requests.push(request);
+					return { metadata: { studioSlash: resultMarker ?? request.studioSlash, studioHistoryProvider: historyProvider } };
+				},
+			}));
+			const service = createChatService();
+			const model = startSessionModel(service).object;
+			return { requests, registration, service, model, resource: model.sessionResource };
+		}
+
+		test('send, resend and read-only retry retain the original command and bypass participant detection', async () => {
+			const { service, model, resource, requests } = fixture();
+			const sent = await service.sendRequest(resource, text, { studioSlash: selection });
+			ChatSendResult.assertSent(sent);
+			await sent.data.responseCompletePromise;
+			const original = model.getRequests()[0];
+			assert.strictEqual(original.message.parts[0].kind, 'text');
+			await service.resendRequest(original, { attempt: 1 });
+			const sourceRequestId = model.getRequests()[0].id;
+			const retry = await service.sendRequest(resource, text, { studioRetry: { sourceRequestId, expected: [] } });
+			ChatSendResult.assertSent(retry);
+			await retry.data.responseCompletePromise;
+			assert.strictEqual(requests.length, 3);
+			for (const request of requests) {
+				assert.strictEqual(request.agentId, agentId);
+				assert.strictEqual(request.enableCommandDetection, false);
+				assert.strictEqual(request.command, undefined);
+				assert.strictEqual(request.message, text);
+				assert.deepStrictEqual(request.studioSlash, selection);
+			}
+			assert.strictEqual(requests[2].studioRetry?.sourceRequestId, sourceRequestId);
+		});
+
+		test('resend keeps the original turn on a different provider and binds a same-provider retry before removing it', async () => {
+			const source = 'ai.fixture.chat-a.catalog/loop-a';
+			const config = instantiationService.get(IConfigurationService) as TestConfigurationService;
+			await config.setUserConfiguration('ai.apiType', 'extension');
+			await config.setUserConfiguration('ai.apiBase', source);
+			const { service, model, resource, requests } = fixture(undefined, source);
+			const sent = await service.sendRequest(resource, text, { studioSlash: selection });
+			ChatSendResult.assertSent(sent);
+			await sent.data.responseCompletePromise;
+			const original = model.getRequests()[0];
+			await config.setUserConfiguration('ai.apiBase', 'ai.fixture.chat-b.catalog/loop-b');
+			await service.resendRequest(original, { attempt: 1 });
+			assert.strictEqual(model.getRequests()[0], original);
+			assert.strictEqual(requests.length, 1);
+			await config.setUserConfiguration('ai.apiBase', source);
+			await service.resendRequest(original, { attempt: 1 });
+			assert.strictEqual(requests.length, 2);
+			assert.strictEqual(requests[1].studioReplayProvider, source);
+		});
+
+		test('native resend keeps the original reply until the same PDF pages and saved file are revalidated', async () => {
+			const uri = URI.file('/project/source.pdf');
+			const pdfRange = { start: 2, end: 2 };
+			const entry = { ...toFileVariableEntry(uri), pdfRange };
+			let etag = 'original';
+			let dirty = false;
+			let warnings = 0;
+			let changedDuringRead = false;
+			const stat = await testFileService.stat(uri);
+			testFileService.stat = async resource => ({ ...stat, resource, isFile: true, etag });
+			instantiationService.stub(IWorkingCopyService, { isDirty: () => dirty });
+			instantiationService.stub(INotificationService, { warn: () => warnings++ });
+			const requests: IChatAgentRequest[] = [];
+			testDisposables.add(chatAgentService.registerAgent(agentId, { ...getAgentData(agentId), isCore: true }));
+			testDisposables.add(chatAgentService.registerAgentImplementation(agentId, {
+				async invoke(request, _progress, history) {
+					requests.push(request);
+					assert.strictEqual(history.length, 0);
+					if (changedDuringRead) { return { errorDetails: { code: 'studio.notSent', message: 'changed during read' } }; }
+					const recorder = new InputRecorder(request.sessionResource.toString(), request.requestId);
+					recorder.source({
+						kind: 'file', treatment: 'included', variable: 0, identity: hash(entry.id), resource: hash(uri.toString()),
+						disk: hash([uri.toString(), etag]), bytes: 24, pdf: { range: pdfRange, total: 2, pages: [{ page: 2, state: 'text' }] },
+					});
+					return { metadata: { studioInput: recorder.data } };
+				}
+			}));
+			const service = createChatService();
+			const model = startSessionModel(service).object;
+			const sent = await service.sendRequest(model.sessionResource, 'PDF', { attachedContext: [entry], noCommandDetection: true, agentIdSilent: agentId });
+			ChatSendResult.assertSent(sent);
+			await sent.data.responseCompletePromise;
+			const original = model.getRequests()[0];
+			etag = 'later';
+			await service.resendRequest(original);
+			etag = 'original';
+			dirty = true;
+			await service.resendRequest(original);
+			dirty = false;
+			pdfRange.start = 1;
+			await service.resendRequest(original);
+			pdfRange.start = 2;
+			Reflect.deleteProperty(entry, 'pdfRange');
+			await service.resendRequest(original);
+			entry.pdfRange = pdfRange;
+			assert.strictEqual(warnings, 4);
+			assert.strictEqual(requests.length, 1);
+			assert.strictEqual(model.getRequests()[0], original);
+			await service.resendRequest(original);
+			assert.strictEqual(model.getRequests().length, 1);
+			assert.notStrictEqual(model.getRequests()[0], original);
+			assert.deepStrictEqual(requests[1].studioPdfReplay?.[0].pdf?.range, pdfRange);
+			assert.strictEqual(requests[1].studioPdfReplay?.[0].disk, hash([uri.toString(), 'original']));
+			const previous = model.getRequests()[0];
+			changedDuringRead = true;
+			await service.resendRequest(previous);
+			assert.strictEqual(requests.length, 3);
+			assert.strictEqual(model.getRequests()[0], previous);
+		});
+
+		test('steering combines plain neighbours but sends each selected command separately', async () => {
+			const { service, model, resource, requests } = fixture();
+			const queue = async (message: string, selected = false) => {
+				const result = await service.sendRequest(resource, message, {
+					queue: ChatRequestQueueKind.Steering, pauseQueue: true, agentIdSilent: agentId,
+					studioSlash: selected ? selection : undefined,
+				});
+				assert.ok(ChatSendResult.isQueued(result));
+				return result;
+			};
+			const queued = [await queue('one'), await queue('two'), await queue(text, true), await queue('/user:review', true), await queue('last')];
+			const saved = serializeSendOptions(model.getPendingRequests()[2].sendOptions);
+			assert.deepStrictEqual(saved.studioSlash, selection);
+			service.processPendingRequests(resource);
+			for (const result of queued) {
+				const sent = await result.deferred;
+				ChatSendResult.assertSent(sent);
+				await sent.data.responseCompletePromise;
+			}
+			assert.deepStrictEqual(requests.map(r => [r.message, r.studioSlash]), [
+				['one\n\ntwo', undefined], [text, selection], ['/user:review', selection], ['last', undefined],
+			]);
+		});
+
+		test('malformed or conflicting markers cannot reroute a command or replace the original request', async () => {
+			const invalid = { ...selection, versions: [] };
+			const { service, model, resource, requests } = fixture(invalid);
+			assert.ok(ChatSendResult.isRejected(await service.sendRequest(resource, text, { studioSlash: invalid })));
+			assert.ok(ChatSendResult.isRejected(await service.sendRequest(resource, text, { studioSlash: selection, agentIdSilent: 'testAgent' })));
+			assert.ok(ChatSendResult.isRejected(await service.sendRequest(resource, '/project:review', { studioSlash: selection })));
+			const sent = await service.sendRequest(resource, text, { studioSlash: selection });
+			ChatSendResult.assertSent(sent);
+			await sent.data.responseCompletePromise;
+			const original = model.getRequests()[0];
+			await service.resendRequest(original);
+			assert.strictEqual(model.getRequests()[0], original);
+			const retry = await service.sendRequest(resource, text, { studioRetry: { sourceRequestId: original.id, expected: [] } });
+			assert.ok(ChatSendResult.isRejected(retry));
+			assert.strictEqual(requests.length, 1);
+		});
+
+		test('a queued command with a missing agent stays editable and never falls back to the default agent', async () => {
+			const { registration, service, model, resource } = fixture();
+			const pending = await service.sendRequest(resource, text, { studioSlash: selection, queue: ChatRequestQueueKind.Queued, pauseQueue: true });
+			assert.ok(ChatSendResult.isQueued(pending));
+			registration.dispose();
+			service.processPendingRequests(resource);
+			assert.ok(ChatSendResult.isRejected(await pending.deferred));
+			assert.strictEqual(model.getRequests().length, 0);
+			assert.strictEqual(model.getPendingRequests()[0].request.message.text, text);
+		});
 	});
 
 	test('steering message queued triggers setYieldRequested', async () => {
@@ -1762,6 +1948,30 @@ suite('ChatService', () => {
 			assert.strictEqual(model.lastRequest?.response?.isComplete, true, 'Non-streaming session should complete response at load time');
 		});
 
+		test('clearing local history preserves external sessions and their stored drafts', async () => {
+			const { resource } = setupRemoteProvider({ history: [] });
+			const service = createChatService();
+			const ref = await service.acquireOrLoadSession(resource, ChatAgentLocation.Chat, CancellationToken.None);
+			assert.ok(ref);
+			testDisposables.add(ref);
+			const remote = ref.object as ChatModel;
+			remote.inputModel.setState({ inputText: 'external draft' });
+			const local = startSessionModel(service);
+			await service.addCompleteRequest(local.object.sessionResource, 'local', undefined, 0, { message: 'answer' });
+			const storage = instantiationService.get(IStorageService) as TestStorageService;
+			storage.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+
+			const cleared: URI[] = [];
+			testDisposables.add(service.onDidDisposeSession(event => cleared.push(...event.sessionResources)));
+			await service.clearAllHistoryEntries();
+			assert.deepStrictEqual(cleared, [local.object.sessionResource]);
+			assert.strictEqual(remote.isDeleted, false);
+			assert.strictEqual(service.isLocalSessionDeleted(resource), false);
+			assert.ok(await service.getMetadataForSession(resource));
+			const restored = await getOrRestoreModel(createChatService(), resource);
+			assert.strictEqual(restored?.inputModel.state.get()?.inputText, 'external draft');
+		});
+
 		test('draft input is restored after disposing and reloading a remote session', async () => {
 			const { resource } = setupRemoteProvider({ history: [] });
 
@@ -1816,6 +2026,354 @@ suite('ChatService', () => {
 
 		// Clean up
 		ref.dispose();
+	});
+
+	test('clearAllHistoryEntries revokes held and stored history once, including unsaved turns', async () => {
+		const service = createChatService();
+		const storage = instantiationService.get(IStorageService) as TestStorageService;
+		const stored = startSessionModel(service);
+		const storedResource = stored.object.sessionResource;
+		await service.addCompleteRequest(storedResource, 'stored', undefined, 0, { message: 'answer' });
+		stored.dispose();
+		await service.waitForModelDisposals();
+		assert.strictEqual(service.isLocalSessionDeleted(storedResource), false);
+
+		const held = startSessionModel(service);
+		await service.addCompleteRequest(held.object.sessionResource, 'held', undefined, 0, { message: 'answer' });
+		storage.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+		assert.deepStrictEqual((await service.getHistorySessionItems()).map(item => item.sessionResource), [storedResource]);
+		const unsaved = startSessionModel(service);
+		await service.addCompleteRequest(unsaved.object.sessionResource, 'unsaved', undefined, 0, { message: 'answer' });
+
+		const events: string[][] = [];
+		const deletedAtNotification: boolean[] = [];
+		testDisposables.add(service.onDidDisposeSession(event => {
+			events.push(event.sessionResources.map(uri => uri.toString()).sort());
+			deletedAtNotification.push(...event.sessionResources.map(uri => service.isLocalSessionDeleted(uri)));
+		}));
+		await service.clearAllHistoryEntries();
+		assert.deepStrictEqual(events, [[storedResource, held.object.sessionResource, unsaved.object.sessionResource].map(uri => uri.toString()).sort()]);
+		assert.deepStrictEqual(deletedAtNotification, [true, true, true]);
+		assert.deepStrictEqual(await service.getLocalSessionHistory(), []);
+		assert.strictEqual(await getOrRestoreModel(service, held.object.sessionResource), undefined);
+		assert.strictEqual((held.object as ChatModel).isDeleted, true);
+		assert.strictEqual((unsaved.object as ChatModel).isDeleted, true);
+		for (const write of testFileService.writeOperations) {
+			assert.strictEqual(await testFileService.exists(write.resource), false);
+		}
+
+		const writes = testFileService.writeOperations.length;
+		storage.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+		held.dispose();
+		unsaved.dispose();
+		await service.waitForModelDisposals();
+		await service.clearAllHistoryEntries();
+		assert.strictEqual(events.length, 1);
+		assert.strictEqual(testFileService.writeOperations.length, writes);
+		const reloaded = createChatService();
+		assert.deepStrictEqual(await reloaded.getHistorySessionItems(), []);
+		for (const uri of events[0]) {
+			assert.strictEqual(reloaded.isLocalSessionDeleted(URI.parse(uri)), true);
+		}
+	});
+
+	test('clearAllHistoryEntries preserves the new composer, imports and inline sessions', async () => {
+		const service = createChatService();
+		const old = startSessionModel(service);
+		await service.addCompleteRequest(old.object.sessionResource, 'old', undefined, 0, { message: 'answer' });
+		const imported = testDisposables.add(service.loadSessionFromData(old.object.toExport())).object as ChatModel;
+		const inline = startSessionModel(service, ChatAgentLocation.EditorInline);
+		await service.addCompleteRequest(inline.object.sessionResource, 'inline', undefined, 0, { message: 'answer' });
+		const fresh = startSessionModel(service);
+		const resource = fresh.object.sessionResource;
+		const cleared: URI[] = [];
+		testDisposables.add(service.onDidDisposeSession(event => cleared.push(...event.sessionResources)));
+		await service.clearAllHistoryEntries();
+		assert.deepStrictEqual(cleared, [old.object.sessionResource]);
+		assert.strictEqual(imported.isImported, true);
+		assert.strictEqual(imported.isDeleted, false);
+		assert.strictEqual((inline.object as ChatModel).isDeleted, false);
+		assert.strictEqual((fresh.object as ChatModel).isDeleted, false);
+		for (const uri of [imported.sessionResource, inline.object.sessionResource, resource]) {
+			assert.strictEqual(service.isLocalSessionDeleted(uri), false);
+		}
+		await service.addCompleteRequest(resource, 'new', undefined, 0, { message: 'answer' });
+		fresh.dispose();
+		await service.waitForModelDisposals();
+		assert.deepStrictEqual((await createChatService().getHistorySessionItems()).map(item => item.sessionResource), [resource]);
+	});
+
+	test('records only a machine-local digest before single deletion listeners run and keeps empty-window history separate', async () => {
+		const storage = instantiationService.get(IStorageService);
+		const key = 'chat.localSessionDeletions.v1';
+		const service = createChatService();
+		const resource = startSessionModel(service).object.sessionResource;
+		await service.addCompleteRequest(resource, 'private question /private/path.ts', undefined, 0, { message: 'private reply' });
+		await service.setChatSessionTitle(resource, 'private title');
+		const observed: boolean[] = [];
+		testDisposables.add(service.onDidDisposeSession(event => {
+			observed.push(...event.sessionResources.map(uri => service.isLocalSessionDeleted(uri)));
+		}));
+		await service.removeHistoryEntry(resource);
+		assert.deepStrictEqual(observed, [true]);
+		await service.removeHistoryEntry(resource);
+		assert.match(storage.get(key, StorageScope.WORKSPACE, ''), /^\["[0-9a-f]{40}"\]$/);
+		assert.ok(storage.keys(StorageScope.WORKSPACE, StorageTarget.MACHINE).includes(key));
+		assert.strictEqual(storage.get(key, StorageScope.APPLICATION), undefined);
+		const reloaded = createChatService();
+		assert.strictEqual(reloaded.isLocalSessionDeleted(resource), true);
+		assert.strictEqual(reloaded.isLocalSessionDeleted(resource.with({ scheme: 'remote-chat' })), false);
+		assert.strictEqual(reloaded.isLocalSessionDeleted(resource.with({ path: '/!' })), false);
+		assert.strictEqual(reloaded.isLocalSessionDeleted(LocalChatSessionUri.forSession('unknown')), false);
+
+		instantiationService.stub(IWorkspaceContextService, new TestContextService(testWorkspace()));
+		const empty = createChatService();
+		assert.strictEqual(empty.isLocalSessionDeleted(resource), false);
+		const other = startSessionModel(empty).object.sessionResource;
+		await empty.addCompleteRequest(other, 'different', undefined, 0, { message: 'reply' });
+		await empty.removeHistoryEntry(other);
+		assert.ok(storage.keys(StorageScope.APPLICATION, StorageTarget.MACHINE).includes(key));
+		assert.strictEqual(createChatService().isLocalSessionDeleted(other), true);
+		assert.strictEqual(reloaded.isLocalSessionDeleted(other), false);
+		assert.strictEqual(reloaded.isLocalSessionDeleted(resource), true);
+	});
+
+	test('bounds deletion history, observes external storage changes and ignores corrupt records', async () => {
+		const service = createChatService();
+		const storage = instantiationService.get(IStorageService);
+		const scope = StorageScope.WORKSPACE;
+		const key = 'chat.localSessionDeletions.v1';
+		const first = startSessionModel(service).object.sessionResource;
+		const latest = startSessionModel(service).object.sessionResource;
+		await service.removeHistoryEntry(first);
+		assert.strictEqual(service.isLocalSessionDeleted(first), true);
+		const [digest] = storage.getObject<string[]>(key, scope, []);
+		storage.store(key, 'invalid JSON', scope, StorageTarget.MACHINE);
+		assert.strictEqual(service.isLocalSessionDeleted(first), false);
+		storage.store(key, [digest, ...Array.from({ length: 511 }, (_, i) => i.toString(16).padStart(40, '0'))], scope, StorageTarget.MACHINE);
+		assert.strictEqual(service.isLocalSessionDeleted(first), true);
+		await service.removeHistoryEntry(latest);
+		assert.strictEqual(storage.getObject<string[]>(key, scope, []).length, 512);
+		assert.strictEqual(service.isLocalSessionDeleted(first), false);
+		assert.strictEqual(service.isLocalSessionDeleted(latest), true);
+		storage.remove(key, scope);
+		assert.strictEqual(service.isLocalSessionDeleted(latest), false);
+	});
+
+	const nestedKey = 'chat.localNestedSources.v1';
+	type Hint = { owner: string; request: string; sources: string[] };
+
+	test('nested source deletion survives reload without retaining history, and removing the owner drops only its hints', async () => {
+		const service = createChatService();
+		const storage = instantiationService.get(IStorageService);
+		const owner = startSessionModel(service).object.sessionResource;
+		const sibling = startSessionModel(service).object.sessionResource;
+		const source = startSessionModel(service);
+		const resource = source.object.sessionResource;
+		const request = 'private-request-id';
+		await service.addCompleteRequest(resource, 'private prompt /private/file.ts', undefined, 0, { message: 'private reply' });
+		source.dispose();
+		await service.waitForModelDisposals();
+		service.rememberNestedSources(owner, request, [owner, resource, URI.parse(resource.toString())]);
+		service.rememberNestedSources(sibling, request, [resource]);
+		assert.strictEqual(service.hasDeletedNestedSource(owner, request), false);
+		const raw = storage.get(nestedKey, StorageScope.WORKSPACE, '');
+		const hints = JSON.parse(raw) as Hint[];
+		assert.strictEqual(hints.length, 2);
+		for (const hint of hints) {
+			assert.deepStrictEqual(Object.keys(hint).sort(), ['owner', 'request', 'sources']);
+			assert.strictEqual(hint.sources.length, 1);
+			for (const digest of [hint.owner, hint.request, ...hint.sources]) { assert.match(digest, /^[0-9a-f]{40}$/); }
+		}
+		assert.strictEqual(hints[0].sources[0], hints[1].sources[0]);
+		assert.notStrictEqual(hints[0].owner, hints[1].owner);
+		assert.notStrictEqual(hints[0].request, hints[1].request);
+		assert.doesNotMatch(raw, /private|file\.ts|vscode-chat-session/);
+		assert.ok(storage.keys(StorageScope.WORKSPACE, StorageTarget.MACHINE).includes(nestedKey));
+		const observed: boolean[] = [];
+		testDisposables.add(service.onDidDisposeSession(() => observed.push(service.hasDeletedNestedSource(owner, request))));
+		await service.removeHistoryEntry(resource);
+		assert.deepStrictEqual(observed, [true]);
+		const reloaded = createChatService();
+		assert.strictEqual(reloaded.hasDeletedNestedSource(owner, request), true);
+		assert.strictEqual(reloaded.hasDeletedNestedSource(owner, 'other'), false);
+		assert.strictEqual(await getOrRestoreModel(reloaded, resource), undefined);
+		await reloaded.removeHistoryEntry(owner);
+		reloaded.rememberNestedSources(owner, request, [resource]);
+		assert.strictEqual(reloaded.hasDeletedNestedSource(owner, request), false);
+		assert.strictEqual(reloaded.hasDeletedNestedSource(sibling, request), true);
+		assert.deepStrictEqual(storage.getObject(nestedKey, StorageScope.WORKSPACE), [hints[1]]);
+		await reloaded.removeHistoryEntry(sibling);
+		assert.strictEqual(storage.get(nestedKey, StorageScope.WORKSPACE), undefined);
+	});
+
+	test('nested peer deletion updates only the affected local turn and survives a target-only restart', () => {
+		const storage = instantiationService.get(IStorageService);
+		const owner = LocalChatSessionUri.forSession('private-owner');
+		const local = LocalChatSessionUri.forSession('private-source');
+		const peer = URI.from({ scheme: 'ai-studio-session', authority: 'a'.repeat(32), path: local.path });
+		const other = peer.with({ authority: 'b'.repeat(32) });
+		const attach = (chat: ChatService) => {
+			const grants = new StudioSessionGrants(storage, () => 'c'.repeat(32));
+			const events = testDisposables.add(new Emitter<readonly URI[]>());
+			testDisposables.add(chat.registerStudioPeers({
+				onDidInvalidate: events.event,
+				workspaces: async () => [], list: async () => [],
+				read: async () => assert.fail('A deletion hint must not trigger a read'),
+				allow: () => assert.fail('A deletion hint must not grant a new selection'),
+				includes: () => false, isUnavailable: () => false,
+				isDeleted: uri => grants.isDeleted(uri),
+				sourceDigest: uri => grants.sourceDigest(uri),
+				hasDeletedSource: digests => grants.hasDeletedSource(digests),
+			}));
+			return { grants, events };
+		};
+		const service = createChatService();
+		const { grants, events } = attach(service);
+		service.rememberNestedSources(peer, 'foreign-owner', [local]);
+		service.rememberNestedSources(owner, 'invalid', [peer.with({ query: 'secret' })]);
+		assert.strictEqual(storage.get(nestedKey, StorageScope.WORKSPACE), undefined);
+		service.rememberNestedSources(owner, 'private-turn', [peer, peer, local]);
+		service.rememberNestedSources(owner, 'other', [other, local]);
+		const raw = storage.get(nestedKey, StorageScope.WORKSPACE, '');
+		const hints = JSON.parse(raw) as Hint[];
+		assert.strictEqual(hints.length, 2);
+		assert.strictEqual(hints[0].sources.length, 2);
+		assert.strictEqual(hints[0].sources[0], grants.sourceDigest(peer));
+		assert.doesNotMatch(raw, /private|ai-studio-session|vscode-chat-session/);
+		assert.ok(!raw.includes(peer.authority) && !raw.includes(peer.path.slice(1)));
+
+		const observed: boolean[] = [];
+		testDisposables.add(service.onDidDisposeSession(event => {
+			if (event.reason === 'cleared') { observed.push(service.hasDeletedNestedSource(owner, 'private-turn')); }
+		}));
+		events.fire([peer]); // Closing a window is not a deletion.
+		assert.deepStrictEqual(observed, []);
+		assert.strictEqual(service.hasDeletedNestedSource(owner, 'private-turn'), false);
+		grants.markDeleted(peer);
+		events.fire([peer]);
+		assert.deepStrictEqual(observed, [true]);
+		const reloaded = createChatService();
+		attach(reloaded);
+		assert.strictEqual(reloaded.hasDeletedNestedSource(owner, 'private-turn'), true);
+		assert.strictEqual(reloaded.hasDeletedNestedSource(owner, 'other'), false);
+		assert.strictEqual(reloaded.hasDeletedNestedSource(peer, 'foreign-owner'), false);
+		assert.strictEqual(reloaded.isLocalSessionDeleted(local), false);
+
+		instantiationService.stub(IWorkspaceContextService, new TestContextService(testWorkspace()));
+		const empty = createChatService();
+		attach(empty);
+		empty.rememberNestedSources(owner, 'private-turn', [peer]);
+		assert.strictEqual(storage.get(nestedKey, StorageScope.APPLICATION), undefined);
+		assert.strictEqual(empty.hasDeletedNestedSource(owner, 'private-turn'), false);
+	});
+
+	test('nested hints without a peer provider accept only local pointers and follow the workspace or empty-window deletion scope', async () => {
+		const service = createChatService();
+		const storage = instantiationService.get(IStorageService);
+		const owner = LocalChatSessionUri.forSession('owner');
+		const source = LocalChatSessionUri.forSession('source');
+		const invalid = [URI.file('/private/file.ts'), source.with({ authority: 'remote' }), source.with({ path: '/!' }),
+			source.with({ query: 'private' }), source.with({ fragment: 'private' })];
+		for (const foreign of invalid) { service.rememberNestedSources(foreign, 'turn', [source]); }
+		service.rememberNestedSources(owner, 'turn', [...invalid, owner]);
+		service.rememberNestedSources(owner, '', [source]);
+		assert.strictEqual(storage.get(nestedKey, StorageScope.WORKSPACE), undefined);
+		await service.removeHistoryEntry(source);
+		service.rememberNestedSources(owner, 'turn', [source]);
+		assert.strictEqual(service.hasDeletedNestedSource(owner, 'turn'), true);
+		assert.strictEqual(storage.get(nestedKey, StorageScope.APPLICATION), undefined);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService(testWorkspace()));
+		const empty = createChatService();
+		assert.strictEqual(empty.hasDeletedNestedSource(owner, 'turn'), false);
+		empty.rememberNestedSources(owner, 'turn', [source]);
+		assert.ok(storage.keys(StorageScope.APPLICATION, StorageTarget.MACHINE).includes(nestedKey));
+		assert.strictEqual(empty.hasDeletedNestedSource(owner, 'turn'), false);
+		await empty.removeHistoryEntry(source);
+		assert.strictEqual(createChatService().hasDeletedNestedSource(owner, 'turn'), true);
+		await empty.removeHistoryEntry(owner);
+		assert.strictEqual(storage.get(nestedKey, StorageScope.APPLICATION), undefined);
+		assert.strictEqual(service.hasDeletedNestedSource(owner, 'turn'), true);
+	});
+
+	test('nested hints deduplicate per turn, keep the latest 128 turns and at most 64 distinct sources', async () => {
+		const service = createChatService();
+		const storage = instantiationService.get(IStorageService);
+		const owner = LocalChatSessionUri.forSession('owner');
+		const sources = Array.from({ length: 65 }, (_, i) => LocalChatSessionUri.forSession('source-' + i));
+		for (let i = 0; i < 128; i++) { service.rememberNestedSources(owner, String(i), [sources[0]]); }
+		service.rememberNestedSources(owner, '0', [sources[1]]);
+		service.rememberNestedSources(owner, 'latest', [sources[0], ...sources]);
+		const hints = storage.getObject<Hint[]>(nestedKey, StorageScope.WORKSPACE, []);
+		assert.strictEqual(hints.length, 128);
+		assert.strictEqual(new Set(hints.at(-1)!.sources).size, 64);
+		await service.removeHistoryEntry(sources[64]);
+		assert.strictEqual(service.hasDeletedNestedSource(owner, 'latest'), false);
+		await service.removeHistoryEntry(sources[0]);
+		assert.strictEqual(service.hasDeletedNestedSource(owner, '0'), false);
+		assert.strictEqual(service.hasDeletedNestedSource(owner, '1'), false);
+		assert.strictEqual(service.hasDeletedNestedSource(owner, '2'), true);
+		assert.strictEqual(service.hasDeletedNestedSource(owner, 'latest'), true);
+		service.rememberNestedSources(owner, 'latest', []);
+		assert.strictEqual(service.hasDeletedNestedSource(owner, 'latest'), false);
+		await service.removeHistoryEntry(sources[1]);
+		assert.strictEqual(service.hasDeletedNestedSource(owner, '0'), true);
+	});
+
+	test('nested source hints handle corrupt and externally changed storage without copying unrelated fields', async () => {
+		const service = createChatService();
+		const storage = instantiationService.get(IStorageService);
+		const scope = StorageScope.WORKSPACE;
+		const owner = LocalChatSessionUri.forSession('owner');
+		const source = LocalChatSessionUri.forSession('source');
+		service.rememberNestedSources(owner, 'turn', [source]);
+		const [hint] = storage.getObject<Hint[]>(nestedKey, scope, []);
+		await service.removeHistoryEntry(source);
+		for (const value of ['{', '{}', 'x'.repeat(400000), [null, false, { ...hint, sources: ['private'] }], [{ ...hint, owner: 'invalid' }]]) {
+			storage.store(nestedKey, value, scope, StorageTarget.MACHINE);
+			assert.strictEqual(service.hasDeletedNestedSource(owner, 'turn'), false);
+		}
+		storage.store(nestedKey, [{ ...hint, private: 'content' }], scope, StorageTarget.MACHINE);
+		assert.strictEqual(service.hasDeletedNestedSource(owner, 'turn'), true);
+		service.rememberNestedSources(owner, 'next', [source]);
+		assert.doesNotMatch(storage.get(nestedKey, scope, ''), /private|content/);
+		storage.remove(nestedKey, scope);
+		assert.strictEqual(service.hasDeletedNestedSource(owner, 'turn'), false);
+	});
+
+	test('a failed marker write still revokes a nested source in the synchronous disposal event', async () => {
+		const storage = instantiationService.get(IStorageService);
+		const service = createChatService();
+		const owner = LocalChatSessionUri.forSession('owner');
+		const source = LocalChatSessionUri.forSession('source');
+		service.rememberNestedSources(owner, 'turn', [source]);
+		const during: boolean[] = [];
+		testDisposables.add(service.onDidDisposeSession(() => during.push(service.hasDeletedNestedSource(owner, 'turn'))));
+		const store = storage.store;
+		try {
+			storage.store = (key, value, scope, target) => {
+				if (key === nestedKey || key === 'chat.localSessionDeletions.v1') { throw new Error('storage unavailable'); }
+				store.call(storage, key, value, scope, target);
+			};
+			service.rememberNestedSources(owner, 'next', [source]);
+			await service.removeHistoryEntry(source);
+			assert.deepStrictEqual(during, [true]);
+		} finally { storage.store = store; }
+		assert.strictEqual(createChatService().hasDeletedNestedSource(owner, 'turn'), false);
+	});
+
+	test('removeHistoryEntry invalidates a queued restore of the same session', async () => {
+		const service = createChatService();
+		const ref = startSessionModel(service);
+		const resource = ref.object.sessionResource;
+		await service.addCompleteRequest(resource, 'stored', undefined, 0, { message: 'answer' });
+		ref.dispose();
+		await service.waitForModelDisposals();
+		const loading = getOrRestoreModel(service, resource);
+		const removing = service.removeHistoryEntry(resource);
+		assert.strictEqual(await loading, undefined);
+		await removing;
+		assert.deepStrictEqual(await service.getLocalSessionHistory(), []);
 	});
 
 	test('removeHistoryEntry marks model as deleted and excludes from getLiveSessionItems', async () => {

@@ -6,6 +6,12 @@
 import './media/chat.css';
 import './media/chatAgentHover.css';
 import './media/chatViewWelcome.css';
+import { captureStudioDraft, checkStudioSlash, needsSlashCheck } from './studioSlashCommands.js';
+import { submissionMode, submissionRuleAnswer, takeTeamSubmission, watchTeamSubmission } from './studioTeamSubmission.js';
+import { studioTeamMode } from '../../common/studioTeamMode.js';
+import { isStudioTeamDraft, studioTeamRoute } from '../../common/chatService/studioTeamRoute.js';
+import { ILanguageModelsConfigurationService } from '../../common/languageModelsConfiguration.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import * as dom from '../../../../../base/browser/dom.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { IMouseWheelEvent } from '../../../../../base/browser/mouseEvent.js';
@@ -716,6 +722,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const renderInputToolbarBelowInput = this.viewOptions.renderInputToolbarBelowInput ?? false;
 
 		this.container = dom.append(parent, $('.interactive-session'));
+		this._register(watchTeamSubmission(this, this.instantiationService.invokeFunction(studioTeamMode)));
 		this.welcomeMessageContainer = dom.append(this.container, $('.chat-welcome-view-container', { style: 'display: none' }));
 		this._register(dom.addStandardDisposableListener(this.welcomeMessageContainer, dom.EventType.CLICK, () => this.focusInput()));
 
@@ -2300,11 +2307,22 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this.input.logInputHistory();
 	}
 
+	private submittingSlash?: { model: unknown; version: number };
+
 	async acceptInput(query?: string, options?: IChatAcceptInputOptions): Promise<IChatResponseModel | undefined> {
 		if (this.viewModel) {
 			markChat(this.viewModel.sessionResource, ChatPerfMark.RequestStart);
 		}
-		return this._acceptInput(query ? { query } : undefined, options);
+		const model = !query && needsSlashCheck(this) ? this.inputEditor.getModel() : undefined;
+		if (!model) { return this._acceptInput(query ? { query } : undefined, options); }
+		const version = model.getVersionId();
+		if (this.submittingSlash?.model === model && this.submittingSlash.version === version) { return; }
+		const pending = this.submittingSlash = { model, version };
+		try {
+			return await this._acceptInput(undefined, options);
+		} finally {
+			if (this.submittingSlash === pending) { this.submittingSlash = undefined; }
+		}
 	}
 
 	async rerunLastRequest(): Promise<void> {
@@ -2397,6 +2415,20 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	}
 
 	private async _acceptInput(query: { query: string } | undefined, options: IChatAcceptInputOptions = {}): Promise<IChatResponseModel | undefined> {
+		const token = !query ? takeTeamSubmission(this) : undefined;
+		const mode = submissionMode(token);
+		const studioTeamSubmission = token && (mode || submissionRuleAnswer(token) || isStudioTeamDraft(this.getInput(), () =>
+			this.instantiationService.invokeFunction(a => a.get(ILanguageModelsConfigurationService).getLanguageModelsProviderGroups()))) ? token : undefined;
+		const teamView = studioTeamSubmission && this.viewModel;
+		const teamModel = teamView && this.input.currentLanguageModel;
+		const teamDraft = teamView && captureStudioDraft(this);
+		if (teamView && (teamView.editing?.pendingKind !== undefined || !teamView.editing && teamView.model.requestInProgress.get()
+			|| !studioTeamRoute(teamView.sessionResource, this.location, this.chatAgentService.getAgent('ai-studio.chat'), {
+				studioTeamSubmission, queue: options.queue, agentIdSilent: this._lockedAgent?.id,
+			}))) {
+			this.instantiationService.invokeFunction(a => a.get(INotificationService).info('请在本地对话空闲时直接发送，团队任务和规则变更不能排队。'));
+			return;
+		}
 		if (!query && this.input.generating) {
 			// if the user submits the input and generation finishes quickly, just submit it for them
 			const generatingAutoSubmitWindow = 500;
@@ -2411,12 +2443,12 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			await Event.toPromise(this.onDidChangeViewModel, this._store);
 		}
 
-		if (!this.viewModel) {
+		if (!this.viewModel || teamDraft?.() === false) {
 			return;
 		}
 
 		// Check if a custom submit handler wants to handle this submission
-		if (this.viewOptions.submitHandler) {
+		if (this.viewOptions.submitHandler && !studioTeamSubmission) {
 			const inputValue = !query ? this.getInput() : query.query;
 			const handled = await this.viewOptions.submitHandler(inputValue, this.input.currentModeKind);
 			if (handled) {
@@ -2424,6 +2456,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 		}
 
+		const studioSlash = !query && needsSlashCheck(this) ? await this.instantiationService.invokeFunction(checkStudioSlash, this) : undefined;
+		if (studioSlash === false || !this.viewModel) { return; }
 		this._onDidAcceptInput.fire();
 		this.listWidget.setScrollLock(this.isLockedToCodingAgent || !!checkModeOption(this.input.currentModeKind, this.viewOptions.autoScroll));
 
@@ -2435,6 +2469,11 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		const isUserQuery = !query;
 		const isEditing = this.viewModel?.editing;
+		const guardedSession = teamView ?? (studioSlash && this.viewModel);
+		const currentDraft = isEditing ? undefined : teamDraft ?? (studioSlash ? captureStudioDraft(this) : undefined);
+		// Only explicit attachments belong to the draft. Implicit context is
+		// resolved again at send time, and may point at a different editor.
+		const draftAttachments = isUserQuery && !isEditing ? this.attachmentModel.attachments : undefined;
 		if (isEditing) {
 			// Clear the carousel since the existing request is being replaced
 			this.inputPart?.clearToolConfirmationCarousel();
@@ -2482,7 +2521,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 
 		// process the prompt command
-		const promptApplied = await this._applyPromptFileIfSet(requestInputs, this.viewModel.sessionResource);
+		const promptApplied = studioTeamSubmission || studioSlash || await this._applyPromptFileIfSet(requestInputs, this.viewModel.sessionResource);
 		if (!promptApplied) {
 			return;
 		}
@@ -2538,6 +2577,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		// Expand directory attachments: extract images as binary entries
 		const resolvedImageVariables = await this._resolveDirectoryImageAttachments(requestInputs.attachedContext.asArray());
+		if (guardedSession && (this.viewModel !== guardedSession || currentDraft?.() === false || mode?.current() === false
+			|| teamView && this.input.currentLanguageModel !== teamModel)) { return; }
 		const submittedSessionResource = this.viewModel.sessionResource;
 
 		// For contributed session types, only collect automatic instructions when
@@ -2546,6 +2587,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const autoAttachEnabled = contribution ? contribution.autoAttachReferences === true : true;
 
 		const result = await this.chatService.sendRequest(this.viewModel.sessionResource, requestInputs.input, {
+			studioTeamSubmission,
+			studioSlash,
 			userSelectedModelId: this.input.currentLanguageModel,
 			location: this.location,
 			locationData: this._location.resolveData?.(),
@@ -2564,7 +2607,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			} : undefined,
 		});
 
-		if (ChatSendResult.isRejected(result)) {
+		if (ChatSendResult.isRejected(result) || guardedSession && (this.viewModel !== guardedSession || currentDraft?.() === false)) {
 			return;
 		}
 
@@ -2573,6 +2616,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		// visibility sync before firing events to hide the welcome view
 		this.updateChatViewVisibility();
 		this.input.acceptInput(options?.storeToHistory ?? isUserQuery);
+		const clearedVersion = this.inputEditor.getModel()?.getVersionId();
 
 		const sent = ChatSendResult.isQueued(result) ? await result.deferred : result;
 		if (!ChatSendResult.isSent(sent)) {
@@ -2590,10 +2634,19 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 		}
 
-		sent.data.responseCreatedPromise.then(() => {
+		sent.data.responseCreatedPromise.then(response => {
 			// Only start accessibility progress once a real request/response model exists.
 			this.chatAccessibilityService.acceptRequest(submittedSessionResource);
 			sent.data.responseCompletePromise.then(() => {
+				// Never overwrite new typing, an edit, another session or a later turn.
+				// Restoring the draft is local only. Sending it again is an explicit action.
+				if (draftAttachments && response.result?.errorDetails?.restoreInput && !ChatSendResult.isQueued(result)
+					&& !this._store.isDisposed && this.viewModel?.model === model && !this.viewModel.editing
+					&& model.getRequests().at(-1)?.response === response && !this.getInput() && !this.attachmentModel.size
+					&& this.inputEditor.getModel()?.getVersionId() === clearedVersion) {
+					this.setInput(editorValue);
+					this.attachmentModel.addContext(...draftAttachments);
+				}
 				const responses = this.viewModel?.getItems().filter(isResponseVM);
 				const lastResponse = responses?.[responses.length - 1];
 				this.chatAccessibilityService.acceptResponse(this, this.container, lastResponse, submittedSessionResource, options?.isVoiceInput);

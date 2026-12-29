@@ -724,11 +724,11 @@ export class AddConfigurationAction extends Action2 {
 		});
 	}
 
-	async run(accessor: ServicesAccessor, configUri?: string): Promise<void> {
+	async run(accessor: ServicesAccessor, configUri?: string, options?: { studio?: boolean }): Promise<void> {
 		const instantiationService = accessor.get(IInstantiationService);
 		const workspaceService = accessor.get(IWorkspaceContextService);
 		const target = configUri ? workspaceService.getWorkspaceFolder(URI.parse(configUri)) : undefined;
-		return instantiationService.createInstance(McpAddConfigurationCommand, target ?? undefined).run();
+		return instantiationService.createInstance(McpAddConfigurationCommand, target ?? undefined).run(options?.studio === true);
 	}
 }
 

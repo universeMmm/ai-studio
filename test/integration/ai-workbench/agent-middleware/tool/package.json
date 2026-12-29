@@ -1,0 +1,33 @@
+{
+	"name": "studio-stable-tool",
+	"publisher": "fixture",
+	"displayName": "Studio stable tool fixture",
+	"version": "1.0.0",
+	"engines": {
+		"vscode": "^1.100.0"
+	},
+	"main": "./extension.js",
+	"contributes": {
+		"languageModelTools": [
+			{
+				"name": "studio_compat_echo",
+				"displayName": "studio_compat_echo",
+				"toolReferenceName": "studio_compat_echo",
+				"canBeReferencedInPrompt": true,
+				"modelDescription": "Echo a short test value using a local command",
+				"inputSchema": {
+					"type": "object",
+					"properties": {
+						"value": {
+							"type": "string"
+						}
+					},
+					"required": [
+						"value"
+					],
+					"additionalProperties": false
+				}
+			}
+		]
+	}
+}

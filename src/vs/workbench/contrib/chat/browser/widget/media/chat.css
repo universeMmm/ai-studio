@@ -1918,13 +1918,13 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	height: 28px;
 	gap: 6px;
 	padding: 2px 6px;
-	font-size: 14px;
-	border-radius: 999px;
+	font-size: var(--studio-body-size);
+	border-radius: var(--studio-row-radius);
 	background: transparent;
 	color: var(--studio-pill-foreground);
 }
 .chat-input-picker-item .action-label.studio-model-picker .model-picker-name:hover,
-.chat-input-picker-item .action-label.studio-model-picker .model-picker-name[aria-expanded="true"] { background: transparent; }
+.chat-input-picker-item .action-label.studio-model-picker .model-picker-name[aria-expanded="true"] { background: var(--vscode-toolbar-hoverBackground); }
 
 .chat-input-picker-item .action-label.studio-model-picker.compact .model-picker-name {
 	max-width: 180px;
@@ -1933,20 +1933,15 @@ have to be updated for changes to the rules above, or to support more deeply nes
 }
 
 .chat-input-picker-item .action-label.studio-model-picker {
-	--studio-pill-foreground: #555555;
-	--studio-pill-strong: #555555;
+	--studio-pill-foreground: var(--studio-ink);
+	--studio-pill-strong: var(--studio-secondary);
 	padding: 0;
-}
-.studio-dark .chat-input-picker-item .action-label.studio-model-picker,
-.vs-dark .chat-input-picker-item .action-label.studio-model-picker {
-	--studio-pill-foreground: #ededed;
-	--studio-pill-strong: #b5b5b5;
 }
 .studio-model-picker .studio-picker-effort,
 .studio-model-picker .model-picker-name > .codicon { flex-shrink: 0; }
 .studio-model-picker .studio-picker-effort { color: var(--studio-pill-strong); }
-.studio-model-picker .studio-effort-active .studio-picker-effort { color: #337fea; }
-.studio-model-picker .studio-effort-ultra .studio-picker-effort { color: #ad79f4; }
+.studio-model-picker .studio-effort-active .studio-picker-effort { color: var(--studio-selected-ink); }
+.studio-model-picker .studio-effort-ultra .studio-picker-effort { color: color-mix(in srgb, var(--vscode-charts-purple) 62%, var(--studio-ink)); }
 /* A solid bolt matches the compact intensity control; keep the accessible
  * icon element instead of introducing another interactive target. */
 .studio-model-picker .model-picker-name > .codicon-zap,
@@ -1962,37 +1957,27 @@ have to be updated for changes to the rules above, or to support more deeply nes
 .studio-model-picker .model-picker-name > .codicon-chevron-down { opacity: .65; }
 
 .studio-reasoning-popover {
-	--studio-reasoning-accent: #337fea;
-	--studio-reasoning-track: #e4e4e4;
-	--studio-reasoning-tick: #aaaaaa;
-	--studio-reasoning-surface: #f7f7f7;
-	--studio-reasoning-border: #00000016;
-	--studio-reasoning-muted: #777777;
+	--studio-reasoning-accent: var(--studio-tint);
+	--studio-reasoning-track: color-mix(in srgb, var(--studio-ink) 12%, var(--studio-canvas));
+	--studio-reasoning-tick: color-mix(in srgb, var(--studio-ink) 48%, var(--studio-canvas));
+	--studio-reasoning-surface: var(--vscode-editorWidget-background);
+	--studio-reasoning-border: var(--studio-hairline);
+	--studio-reasoning-muted: var(--studio-secondary);
 	box-sizing: border-box;
 	width: 320px;
 	max-width: calc(100vw - 24px);
 	padding: 14px 15px 16px;
 	margin-bottom: 8px;
 	border: 1px solid var(--studio-reasoning-border);
-	border-radius: 20px;
+	border-radius: 16px;
 	background: var(--studio-reasoning-surface);
 	color: var(--vscode-menu-foreground);
-	box-shadow: 0 8px 24px #0000001f, 0 1px 3px #0000000a;
+	box-shadow: 0 8px 24px var(--vscode-widget-shadow);
 	animation: studio-reasoning-popover-in 160ms cubic-bezier(.16, 1, .3, 1);
 }
 @keyframes studio-reasoning-popover-in {
 	from { opacity: 0; transform: translateY(5px); }
 	to { opacity: 1; transform: translateY(0); }
-}
-.studio-dark .studio-reasoning-popover,
-.vs-dark .studio-reasoning-popover {
-	--studio-reasoning-accent: #4792ff;
-	--studio-reasoning-track: #424242;
-	--studio-reasoning-tick: #818181;
-	--studio-reasoning-surface: #2c2c2c;
-	--studio-reasoning-border: #ffffff13;
-	--studio-reasoning-muted: #aaaaaa;
-	box-shadow: 0 12px 32px #00000038, 0 1px 4px #0000001f;
 }
 .studio-reasoning-popover button { border: 0; color: inherit; background: transparent; cursor: pointer; font: inherit; }
 .studio-reasoning-popover button:disabled { color: var(--studio-reasoning-muted); opacity: .45; cursor: default; }
@@ -2003,7 +1988,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	outline-offset: 3px;
 }
 .studio-reasoning-popover[data-effort="ultra"] {
-	--studio-reasoning-accent: #ab73ed;
+	--studio-reasoning-accent: color-mix(in srgb, var(--vscode-charts-purple) 62%, var(--studio-ink));
 }
 .studio-reasoning-popover[data-effort="default"] { --studio-reasoning-accent: var(--studio-reasoning-muted); }
 .studio-reasoning-heading { display: grid; grid-template-columns: 24px minmax(0, 1fr) 24px; align-items: center; gap: 6px; }

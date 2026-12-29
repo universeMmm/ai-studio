@@ -29,6 +29,8 @@ export interface AICommandOptions {
 	shell?: boolean;
 	timeout?: number;
 	maxBuffer?: number;
+	/** Reject malformed stdout when it will be used as a text file. */
+	requireUtf8?: boolean;
 	/** SRT configuration to validate before launching its CLI (which otherwise falls back). */
 	sandboxConfig?: string;
 }
@@ -88,13 +90,32 @@ export async function runAICommand(opts: AICommandOptions, signal: AbortSignal):
 		const onAbort = () => stop('Command cancelled');
 		signal.addEventListener('abort', onAbort, { once: true });
 		const timer = setTimeout(() => stop('Command timed out'), opts.timeout ?? 30_000);
-		child.stdout.setEncoding('utf8').on('data', (data: string) => {
+		const appendStdout = (data: string) => {
 			const size = Buffer.byteLength(data), remaining = maxBuffer - stdoutBytes;
 			stdoutTruncated ||= size > remaining;
 			if (remaining <= 0) { return; }
 			stdout += size <= remaining ? data : new StringDecoder('utf8').write(Buffer.from(data).subarray(0, remaining));
 			stdoutBytes += Math.min(size, remaining);
-		});
+		};
+		let invalidUtf8 = false;
+		if (opts.requireUtf8 === true) {
+			// Validate raw bytes even after the output budget is exhausted. Preserve
+			// a leading BOM and flush once to catch an incomplete final character.
+			const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+			const decode = (chunk?: Buffer) => {
+				if (invalidUtf8) { return; }
+				try {
+					appendStdout(decoder.decode(chunk, { stream: chunk !== undefined }));
+				} catch {
+					invalidUtf8 = true;
+					stdout = '';
+				}
+			};
+			child.stdout.on('data', decode);
+			child.stdout.once('end', () => decode());
+		} else {
+			child.stdout.setEncoding('utf8').on('data', appendStdout);
+		}
 		child.stderr.setEncoding('utf8').on('data', (data: string) => {
 			const size = Buffer.byteLength(data), remaining = maxBuffer - stderrBytes;
 			if (remaining <= 0) { return; }
@@ -105,6 +126,10 @@ export async function runAICommand(opts: AICommandOptions, signal: AbortSignal):
 		child.once('close', code => {
 			clearTimeout(timer);
 			signal.removeEventListener('abort', onAbort);
+			if (invalidUtf8 && !stopReason) {
+				resolve({ stdout: '', stderr: '标准输出不是完整的 UTF-8 文本', exitCode: -1 });
+				return;
+			}
 			resolve({ stdout, stderr: stopReason ?? stderr, exitCode: stopReason ? -1 : code ?? -1, ...(stdoutTruncated ? { stdoutTruncated: true } : {}) });
 		});
 	});

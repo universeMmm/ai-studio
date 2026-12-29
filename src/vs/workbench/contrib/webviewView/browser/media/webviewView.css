@@ -1,0 +1,55 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.monaco-workbench .webview-view-retrying {
+	opacity: 0;
+	pointer-events: none;
+}
+
+.monaco-workbench .webview-view-load-failure {
+	display: grid;
+	grid-template-columns: 16px minmax(0, 1fr);
+	gap: 10px 8px;
+	box-sizing: border-box;
+	max-height: 100%;
+	padding: 12px 16px;
+	overflow: auto;
+	overflow-wrap: anywhere;
+	font-size: 13px;
+	line-height: 20px;
+}
+
+.monaco-workbench .webview-view-load-failure .codicon {
+	align-self: start;
+	margin-top: 2px;
+	color: var(--vscode-editorWarning-foreground);
+}
+
+.monaco-workbench .webview-view-load-failure button {
+	grid-column: 2;
+	justify-self: start;
+	min-height: 28px;
+	padding: 3px 12px;
+	border-radius: 7px;
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	color: var(--vscode-button-secondaryForeground);
+	background: var(--vscode-button-secondaryBackground);
+	font: inherit;
+	cursor: pointer;
+}
+
+.monaco-workbench .webview-view-load-failure button:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.monaco-workbench .webview-view-load-failure button[aria-disabled=true] {
+	cursor: progress;
+	color: var(--vscode-disabledForeground);
+}
+
+.monaco-workbench .webview-view-load-failure button:focus-visible {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}

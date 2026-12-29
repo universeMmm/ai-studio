@@ -35,7 +35,7 @@ class Directory implements IStat {
 	readonly type: FileType.Directory;
 	readonly ctime: number;
 	mtime: number;
-	size: number;
+	get size(): number { return this.entries.size; }
 
 	name: string;
 	readonly entries: Map<string, File | Directory>;
@@ -44,7 +44,6 @@ class Directory implements IStat {
 		this.type = FileType.Directory;
 		this.ctime = Date.now();
 		this.mtime = Date.now();
-		this.size = 0;
 		this.name = name;
 		this.entries = new Map();
 	}
@@ -255,7 +254,6 @@ export class InMemoryFileSystemProvider extends Disposable implements
 		const parent = this._lookupAsDirectory(dirname, false);
 		if (parent.entries.delete(basename)) {
 			parent.mtime = Date.now();
-			parent.size -= 1;
 			this._fireSoon({ type: FileChangeType.UPDATED, resource: dirname }, { resource, type: FileChangeType.DELETED });
 		}
 	}
@@ -272,7 +270,6 @@ export class InMemoryFileSystemProvider extends Disposable implements
 		const entry = new Directory(basename);
 		parent.entries.set(entry.name, entry);
 		parent.mtime = Date.now();
-		parent.size += 1;
 		this._fireSoon({ type: FileChangeType.UPDATED, resource: dirname }, { type: FileChangeType.ADDED, resource });
 	}
 

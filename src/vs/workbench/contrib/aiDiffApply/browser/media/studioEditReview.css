@@ -1,0 +1,455 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.monaco-workbench dialog.studio-edit-review {
+	box-sizing: border-box;
+	margin: auto;
+	padding: 0;
+	width: min(1120px, 100vw - 64px);
+	height: min(760px, 100dvh - 72px);
+	/* A modal's containing block follows the visible viewport even when the
+	 * workbench uses CSS zoom and viewport units still refer to the window. */
+	max-width: calc(100% - 24px);
+	max-height: calc(100% - 24px);
+	border: 1px solid var(--studio-hairline);
+	border-radius: 16px;
+	background: var(--studio-canvas);
+	color: var(--studio-ink);
+	box-shadow: 0 18px 64px var(--vscode-widget-shadow);
+	font: inherit;
+	overflow: auto;
+}
+
+.monaco-workbench dialog.studio-edit-review[open] {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	grid-template-rows: auto auto minmax(112px, 1fr) auto;
+}
+
+.studio-edit-review::backdrop {
+	background: rgb(0 0 0 / 32%);
+}
+
+.studio-edit-review .studio-edit-review-header,
+.studio-edit-review .studio-edit-review-footer,
+.studio-edit-review .studio-edit-review-navigation,
+.studio-edit-review .studio-edit-review-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.studio-edit-review .studio-edit-review-header {
+	gap: 14px;
+	padding: 18px 20px 12px;
+}
+
+.studio-edit-review .studio-edit-review-header > .codicon {
+	color: var(--studio-secondary);
+	font-size: 22px;
+}
+
+.studio-edit-review .studio-edit-review-info {
+	flex: 1;
+	min-width: 0;
+}
+
+.studio-edit-review .studio-edit-review-info h2 {
+	display: flex;
+	gap: 12px;
+	margin: 0;
+	font-size: 16px;
+	font-weight: 600;
+	line-height: 24px;
+}
+
+.studio-edit-review .studio-edit-review-info h2 span {
+	flex-shrink: 0;
+}
+
+.studio-edit-review .studio-edit-review-name,
+.studio-edit-review .studio-edit-review-path {
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	overflow: hidden;
+}
+
+.studio-edit-review .studio-edit-review-path {
+	margin-top: 2px;
+	color: var(--studio-secondary);
+	font-size: var(--studio-caption-size);
+	line-height: 18px;
+}
+
+.studio-edit-review .studio-edit-review-description {
+	padding: 0 20px 16px;
+	color: var(--studio-secondary);
+	font-size: var(--studio-body-size);
+	line-height: 1.65;
+}
+
+.studio-edit-review .studio-edit-review-requester,
+.monaco-editor .studio-inline-review-panel .studio-edit-review-requester {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	color: var(--studio-ink);
+	font-size: var(--studio-caption-size);
+	line-height: 20px;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
+.studio-edit-review .studio-edit-review-requester {
+	margin-block-end: 4px;
+}
+
+.monaco-editor .studio-inline-review-panel .studio-edit-review-requester {
+	padding: 4px 10px;
+}
+
+.studio-edit-review-requester > span,
+.studio-edit-review-requester bdi:last-child {
+	color: var(--studio-secondary);
+}
+
+.studio-edit-review-requester > strong {
+	font-weight: 600;
+}
+
+.studio-edit-review-requester .studio-edit-review-actor {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.studio-edit-review-requester .studio-edit-review-actor:focus {
+	overflow-x: auto;
+	text-overflow: clip;
+	scrollbar-width: none;
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+	border-radius: 3px;
+}
+
+.studio-edit-review-requester bdi:first-of-type {
+	color: var(--studio-ink);
+}
+
+.studio-edit-review .studio-edit-review-state {
+	margin-inline-end: 8px;
+	color: var(--studio-ink);
+	font-weight: 600;
+}
+
+.monaco-workbench dialog.studio-edit-review[open][data-operation] {
+	max-width: min(920px, 100% - 24px);
+	height: fit-content;
+	max-height: min(760px, 100dvh - 72px, 100% - 24px);
+	grid-template-rows: auto auto minmax(102px, 1fr) auto;
+}
+
+/* The Monaco canvas follows the viewport, so only its measured line height
+ * should contribute to the grid's preferred size. */
+.studio-edit-review[data-operation] .studio-edit-review-diff {
+	--studio-cell-height: 76px;
+	contain: size;
+	contain-intrinsic-height: max(76px, var(--studio-cell-height));
+}
+
+.studio-edit-review[data-operation] .studio-edit-review-header {
+	padding-bottom: 6px;
+	align-items: flex-start;
+}
+
+.studio-edit-review[data-operation] .studio-edit-review-header > .codicon {
+	flex: 0 0 22px;
+	line-height: 24px;
+	color: var(--studio-tint);
+}
+
+.studio-edit-review[data-operation] .studio-edit-review-description {
+	padding-inline-start: 56px;
+}
+
+.studio-edit-review .studio-edit-review-info .studio-edit-review-cell {
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0 12px;
+	font-variant-numeric: tabular-nums;
+}
+
+.studio-edit-review[data-operation] .studio-edit-review-path {
+	display: flex;
+}
+
+.studio-edit-review[data-operation] .studio-edit-review-path bdi:first-child {
+	text-overflow: ellipsis;
+	overflow: hidden;
+}
+
+.studio-edit-review[data-operation] .studio-edit-review-name {
+	flex: 0 0 auto;
+	max-width: 75%;
+}
+
+.studio-edit-review .studio-edit-review-cell strong {
+	color: var(--studio-ink);
+	font-weight: 600;
+}
+
+.studio-edit-review .studio-edit-review-cell span {
+	color: var(--studio-secondary);
+	font-weight: 400;
+}
+
+.studio-edit-review .studio-edit-review-cell span,
+.studio-edit-review[data-operation] .studio-edit-review-description > span {
+	font-size: var(--studio-caption-size);
+}
+
+.studio-edit-review[data-operation] .studio-edit-review-state {
+	font-weight: 500;
+}
+
+.studio-edit-review .studio-edit-review-legend[hidden],
+.studio-edit-review .studio-edit-review-navigation[hidden] {
+	display: none;
+}
+
+.studio-edit-review .studio-edit-review-empty {
+	display: flex;
+	grid-row: 1 / -1;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	color: var(--studio-secondary);
+}
+
+.studio-edit-review .studio-edit-review-content {
+	min-height: 0;
+	display: grid;
+	grid-template-rows: auto minmax(0, 1fr);
+	grid-template-columns: minmax(0, 1fr);
+	border-block: 1px solid var(--studio-hairline);
+}
+
+.studio-edit-review .studio-edit-review-legend {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	align-items: center;
+	background: var(--studio-panel);
+	color: var(--studio-secondary);
+	border-bottom: 1px solid var(--studio-hairline);
+	font-size: var(--studio-caption-size);
+	font-weight: 500;
+}
+
+.studio-edit-review .studio-edit-review-legend > span {
+	padding: 7px 16px;
+	line-height: 18px;
+}
+
+.studio-edit-review[data-layout="split"] .studio-edit-review-after {
+	border-inline-start: 1px solid var(--studio-hairline);
+}
+
+.studio-edit-review[data-layout="inline"] .studio-edit-review-legend {
+	display: flex;
+	flex-wrap: wrap;
+}
+
+.studio-edit-review[data-layout="inline"] .studio-edit-review-before::before {
+	content: "− ";
+	color: var(--vscode-gitDecoration-deletedResourceForeground);
+}
+
+.studio-edit-review[data-layout="inline"] .studio-edit-review-after::before {
+	content: "+ ";
+	color: var(--vscode-gitDecoration-addedResourceForeground);
+}
+
+.studio-edit-review .studio-edit-review-diff {
+	min-height: 0;
+	overflow: hidden;
+}
+
+.studio-edit-review .studio-edit-review-footer {
+	flex-wrap: wrap;
+	justify-content: space-between;
+	padding: 12px 20px;
+}
+
+.studio-edit-review .studio-edit-review-navigation {
+	gap: 2px;
+	color: var(--studio-secondary);
+}
+
+.studio-edit-review .studio-edit-review-count {
+	margin-inline-end: 6px;
+	font-size: var(--studio-caption-size);
+}
+
+.studio-edit-review .studio-edit-review-actions {
+	margin-inline-start: auto;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+}
+
+.studio-edit-review :is(.studio-edit-review-header, .studio-edit-review-footer) button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	min-height: var(--studio-control-size);
+	min-width: var(--studio-control-size);
+	padding: 0;
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--studio-row-radius);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+
+.studio-edit-review :is(.studio-edit-review-header, .studio-edit-review-footer) button:hover:not(:disabled) {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.studio-edit-review :is(.studio-edit-review-header, .studio-edit-review-footer) button:focus-visible {
+	outline: 2px solid var(--studio-focus);
+	outline-offset: 1px;
+}
+
+.studio-edit-review :is(.studio-edit-review-header, .studio-edit-review-footer) button:disabled {
+	cursor: default;
+	opacity: .48;
+}
+
+.studio-edit-review .studio-edit-review-actions button {
+	padding: 4px 16px;
+	font-weight: 500;
+}
+
+.studio-edit-review .studio-edit-review-actions .studio-edit-review-reject {
+	border-color: var(--studio-hairline);
+}
+
+.studio-edit-review .studio-edit-review-actions .studio-edit-review-accept {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+
+.studio-edit-review .studio-edit-review-actions button.studio-edit-review-accept:hover:not(:disabled) {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.studio-edit-review .studio-edit-review-actions .studio-edit-review-inline {
+	color: var(--vscode-textLink-foreground);
+	padding-inline: 8px;
+}
+
+.monaco-editor .studio-inline-before {
+	background: var(--vscode-diffEditor-removedLineBackground, var(--vscode-diffEditor-removedTextBackground));
+}
+
+.monaco-editor .studio-inline-review-panel {
+	box-sizing: border-box;
+	margin-top: 4px;
+	border: 1px solid var(--vscode-contrastBorder, var(--studio-hairline));
+	border-radius: 10px;
+	overflow: hidden;
+	color: var(--vscode-editor-foreground);
+	background-color: var(--vscode-editor-background);
+}
+
+.monaco-editor .studio-inline-review-panel pre {
+	margin: 0;
+	padding: 5px 10px;
+	white-space: pre;
+	overflow: auto;
+	background: var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground));
+}
+
+.monaco-editor .studio-inline-review-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 8px;
+	font-family: inherit;
+	font-size: 12px;
+	line-height: 1.4;
+}
+
+.monaco-editor .studio-inline-review-actions > span {
+	flex: 1;
+	color: var(--studio-secondary);
+}
+
+.monaco-editor .studio-inline-review-actions button {
+	font: inherit;
+	cursor: pointer;
+	background: transparent;
+	color: inherit;
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: 8px;
+	min-height: 28px;
+	padding: 4px 10px;
+}
+
+.monaco-editor .studio-inline-review-actions button:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.monaco-editor .studio-inline-review-actions .studio-inline-accept {
+	color: var(--vscode-button-foreground);
+	background: var(--vscode-button-background);
+}
+
+.monaco-editor .studio-inline-review-actions .studio-inline-accept:hover:not(:disabled) {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.monaco-editor .studio-inline-review-actions .studio-inline-accept:disabled {
+	cursor: default;
+	opacity: .48;
+}
+
+.monaco-editor .studio-inline-review-actions kbd {
+	font: inherit;
+	margin-inline-start: 6px;
+	opacity: .85;
+}
+
+@media (max-width: 760px), (max-height: 560px) {
+	.monaco-workbench dialog.studio-edit-review {
+		width: calc(100vw - 24px);
+		height: calc(100dvh - 24px);
+		border-radius: 12px;
+	}
+
+	.studio-edit-review .studio-edit-review-header,
+	.studio-edit-review .studio-edit-review-footer {
+		gap: 6px;
+		padding: 10px 12px;
+	}
+
+	.studio-edit-review .studio-edit-review-description {
+		padding: 0 12px 10px;
+		font-size: var(--studio-caption-size);
+	}
+
+	.monaco-workbench dialog.studio-edit-review[open][data-operation] {
+		max-height: min(100dvh - 24px, 100% - 24px);
+	}
+
+	.studio-edit-review[data-operation] .studio-edit-review-description {
+		padding-inline-start: 40px;
+	}
+
+	.studio-edit-review .studio-edit-review-legend > span {
+		padding: 5px 12px;
+	}
+}

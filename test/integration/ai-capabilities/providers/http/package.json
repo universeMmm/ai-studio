@@ -1,0 +1,22 @@
+{
+	"name": "provider-http",
+	"publisher": "fixture",
+	"displayName": "本机目录",
+	"version": "1.0.0",
+	"engines": {
+		"vscode": "^1.100.0"
+	},
+	"main": "./extension.js",
+	"enabledApiProposals": [
+		"aiToolProvider"
+	],
+	"activationEvents": [
+		"onStartupFinished"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false
+		}
+	},
+	"catalogPort": 46606
+}

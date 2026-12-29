@@ -68,7 +68,7 @@ export class WindowTitle extends Disposable {
 	readonly onDidChange = this.onDidChangeEmitter.event;
 
 	get value() { return this.title ?? ''; }
-	get workspaceName() { return this.labelService.getWorkspaceLabel(this.contextService.getWorkspace()); }
+	get workspaceName() { return this.labelService.getWorkspaceLabel(this.contextService.getWorkspace(), { verbose: LabelVerbosity.SHORT }); }
 	get fileName() {
 		const activeEditor = this.editorService.activeEditor;
 		if (!activeEditor) {

@@ -8,6 +8,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../base/
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { BugIndicatingError, ErrorNoTelemetry } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { StringSHA1 } from '../../../../../base/common/hash.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { Disposable, DisposableResourceMap, DisposableStore, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
@@ -20,9 +21,11 @@ import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
 import { localize } from '../../../../../nls.js';
+import { parseSlashInput, readSlashSelection } from '../../../../../platform/ai/common/slashSelection.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { Progress } from '../../../../../platform/progress/common/progress.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
@@ -46,7 +49,12 @@ import { ChatSessionStore, IChatSessionEntryMetadata } from '../model/chatSessio
 import { IChatSlashCommandService } from '../participants/chatSlashCommands.js';
 import { IChatTransferService } from '../model/chatTransferService.js';
 import { chatSessionResourceToId, getChatSessionType, isUntitledChatSession, LocalChatSessionUri } from '../model/chatUri.js';
+import { forgetSessionRules } from './studioSessionRules.js';
 import { ChatRequestVariableSet, IChatRequestVariableEntry, isPromptTextVariableEntry } from '../attachments/chatVariableEntries.js';
+import type { StudioPeerSessions } from '../attachments/studioSessionExcerpt.js';
+import { studioReplayProvider } from '../model/studioHistoryProvider.js';
+import { studioTeamRoute } from './studioTeamRoute.js';
+import { prepareStudioPdfReplay, type StudioPdfReplay, studioPdfReplayUnavailable } from '../model/studioPdfReplay.js';
 import { IDynamicVariable } from '../attachments/chatVariables.js';
 import { ChatAgentLocation, ChatModeKind } from '../constants.js';
 import { ChatMessageRole, IChatMessage, ILanguageModelsService } from '../languageModels.js';
@@ -60,6 +68,41 @@ import { findLast } from '../../../../../base/common/arraysFind.js';
 import { ChatMode } from '../chatModes.js';
 
 const serializedChatKey = 'interactive.sessions';
+const localDeletionsKey = 'chat.localSessionDeletions.v1';
+const maxLocalDeletions = 512;
+const nestedSourcesKey = 'chat.localNestedSources.v1';
+const maxNestedTurns = 128;
+const maxNestedSources = 64;
+const studioSlashUnavailable = localize('studio.slashUnavailable', '无法确认原命令或本地智能体，请重新选择命令。');
+
+interface NestedSourceHint {
+	readonly owner: string;
+	readonly request: string;
+	readonly sources: readonly string[];
+}
+
+function isDigest(value: unknown): value is string {
+	return typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
+}
+
+// A synchronous UI hint only. Session loading and migration do not consult it.
+function localDeletionDigest(id: string): string {
+	const hash = new StringSHA1();
+	hash.update(localDeletionsKey + '\0' + id);
+	return hash.digest();
+}
+
+function localSourceDigest(resource: URI): string | undefined {
+	try {
+		const id = LocalChatSessionUri.parseLocalSessionId(resource);
+		if (id && LocalChatSessionUri.forSession(id).toString() === resource.toString()) { return localDeletionDigest(id); }
+	} catch { /* Invalid or non-local pointers provide no deletion hint. */ }
+	return undefined;
+}
+
+function nestedRequestDigest(owner: string, requestId: string): string {
+	return localDeletionDigest(nestedSourcesKey + '\0' + owner + '\0' + requestId);
+}
 
 /**
  * True when the user has typed text or attached non-trivial context to the input
@@ -124,6 +167,9 @@ export class ChatService extends Disposable implements IChatService {
 	declare _serviceBrand: undefined;
 
 	private readonly _sessionModels: ChatModelStore;
+	private readonly _deletingHistory = new Map<string, { deletion: Promise<void>; scope: StorageScope }>();
+	private _localDeletionCache?: { scope: StorageScope; raw: string; digests: ReadonlySet<string> };
+	private _nestedSourceCache?: { scope: StorageScope; raw: string; hints: ReadonlyMap<string, NestedSourceHint> };
 	private readonly _pendingRequests = this._register(new DisposableResourceMap<CancellableRequest>());
 	private readonly _queuedRequestDeferreds = new Map<string, DeferredPromise<ChatSendResult>>();
 	private _saveModelsEnabled = true;
@@ -215,7 +261,9 @@ export class ChatService extends Disposable implements IChatService {
 		this._register(this._sessionModels.onDidDisposeModel(model => {
 			clearChatMarks(model.sessionResource);
 			this.chatDebugService.endSession(model.sessionResource);
-			this._onDidDisposeSession.fire({ sessionResources: [model.sessionResource], reason: 'cleared' });
+			if (!model.isDeleted) {
+				this._onDidDisposeSession.fire({ sessionResources: [model.sessionResource], reason: 'cleared' });
+			}
 		}));
 
 		this._chatServiceTelemetry = this.instantiationService.createInstance(ChatServiceTelemetry);
@@ -443,17 +491,194 @@ export class ChatService extends Disposable implements IChatService {
 		return !entry.isImported && !entry.isDeleted && !!LocalChatSessionUri.parseLocalSessionId(entry.sessionResource) && entry.initialLocation === ChatAgentLocation.Chat;
 	}
 
-	async removeHistoryEntry(sessionResource: URI): Promise<void> {
-		await this._chatSessionStore.deleteSession(this.toLocalSessionId(sessionResource));
-		const model = this._sessionModels.get(sessionResource);
-		if (model) {
-			model.markDeleted();
+	private readLocalDeletions(scope: StorageScope): ReadonlySet<string> {
+		// Lists check many sessions in succession. Reuse parsing only while
+		// both the chat store scope and its current value still match.
+		const raw = this.storageService.get(localDeletionsKey, scope, '');
+		const cached = this._localDeletionCache;
+		if (cached?.scope === scope && cached.raw === raw) { return cached.digests; }
+		const digests = new Set<string>();
+		try {
+			const saved: unknown = raw ? JSON.parse(raw) : [];
+			if (Array.isArray(saved)) {
+				for (const value of saved.slice(-maxLocalDeletions)) {
+					if (isDigest(value)) { digests.add(value); }
+				}
+			}
+		} catch {
+			// Ignore corrupt markers without interfering with the chat index.
 		}
-		this._onDidDisposeSession.fire({ sessionResources: [sessionResource], reason: 'cleared' });
+		this._localDeletionCache = { scope, raw, digests };
+		return digests;
+	}
+
+	studioPeers?: StudioPeerSessions;
+	registerStudioPeers(provider: StudioPeerSessions): IDisposable {
+		this.studioPeers = provider;
+		const listener = provider.onDidInvalidate(resources => {
+			const deleted = resources.filter(resource => provider.isDeleted(resource));
+			if (deleted.length) { this._onDidDisposeSession.fire({ sessionResources: deleted, reason: 'cleared' }); }
+		});
+		return { dispose: () => {
+			listener.dispose();
+			if (this.studioPeers === provider) { this.studioPeers = undefined; }
+		} };
+	}
+
+	isLocalSessionDeleted(sessionResource: URI): boolean {
+		if (sessionResource?.scheme === 'ai-studio-session') { return !!this.studioPeers?.isDeleted(sessionResource); }
+		let id: string | undefined;
+		try { id = LocalChatSessionUri.parseLocalSessionId(sessionResource); } catch { return false; }
+		if (!id) { return false; }
+		const scope = this.isEmptyWindow ? StorageScope.APPLICATION : StorageScope.WORKSPACE;
+		// All members of a clear-history event remain identifiable during the
+		// notification, even when the batch exceeds the persistent limit.
+		return this._deletingHistory.get(id)?.scope === scope || this.readLocalDeletions(scope).has(localDeletionDigest(id));
+	}
+
+	private readNestedSources(scope: StorageScope): ReadonlyMap<string, NestedSourceHint> {
+		const raw = this.storageService.get(nestedSourcesKey, scope, '');
+		const cached = this._nestedSourceCache;
+		if (cached?.scope === scope && cached.raw === raw) { return cached.hints; }
+		const hints = new Map<string, NestedSourceHint>();
+		// Bound corrupt input before parsing. A full turn fits in 3 KiB.
+		if (raw.length > maxNestedTurns * 3072) { return hints; }
+		if (raw) {
+			try {
+				const saved: unknown = JSON.parse(raw);
+				if (Array.isArray(saved)) {
+					for (const item of saved.slice(-maxNestedTurns)) {
+						const { owner, request, sources } = item ?? {};
+						if (!isDigest(owner) || !isDigest(request) || !Array.isArray(sources)
+							|| sources.length > maxNestedSources || !sources.every(isDigest)) { continue; }
+						// Rebuild allowlisted fields so a corrupt record cannot retain extra data on the next write.
+						const unique = [...new Set<string>(sources)].filter(source => source !== owner);
+						if (unique.length) { hints.set(request, { owner, request, sources: unique }); }
+					}
+				}
+			} catch { /* Malformed hints must not affect the chat index. */ }
+		}
+		this._nestedSourceCache = { scope, raw, hints };
+		return hints;
+	}
+
+	private writeNestedSources(scope: StorageScope, hints: readonly NestedSourceHint[]): void {
+		this._nestedSourceCache = undefined;
+		if (hints.length) {
+			this.storageService.store(nestedSourcesKey, hints.slice(-maxNestedTurns), scope, StorageTarget.MACHINE);
+		} else {
+			this.storageService.remove(nestedSourcesKey, scope);
+		}
+	}
+
+	rememberNestedSources(session: URI, requestId: string, sources: readonly URI[]): void {
+		const owner = localSourceDigest(session);
+		if (!owner || !requestId) { return; }
+		try {
+			if (this.isLocalSessionDeleted(session)) { return; }
+			const scope = this.isEmptyWindow ? StorageScope.APPLICATION : StorageScope.WORKSPACE;
+			const request = nestedRequestDigest(owner, requestId);
+			const unique = new Set<string>();
+			for (const source of sources) {
+				const digest = scope === StorageScope.WORKSPACE && source?.scheme === 'ai-studio-session'
+					? this.studioPeers?.sourceDigest(source)
+					: localSourceDigest(source);
+				if (isDigest(digest) && digest !== owner) { unique.add(digest); }
+				if (unique.size === maxNestedSources) { break; }
+			}
+			const hints = new Map(this.readNestedSources(scope));
+			const replaced = hints.delete(request);
+			if (unique.size) { hints.set(request, { owner, request, sources: [...unique] }); }
+			if (unique.size || replaced) { this.writeNestedSources(scope, [...hints.values()]); }
+		} catch {
+			this.logService.warn('ChatService: Could not persist nested source hints');
+		}
+	}
+
+	hasDeletedNestedSource(session: URI, requestId: string): boolean {
+		const owner = localSourceDigest(session);
+		if (!owner || !requestId) { return false; }
+		try {
+			const scope = this.isEmptyWindow ? StorageScope.APPLICATION : StorageScope.WORKSPACE;
+			const hint = this.readNestedSources(scope).get(nestedRequestDigest(owner, requestId));
+			if (hint?.owner !== owner || this.isLocalSessionDeleted(session)) { return false; }
+			const deleted = this.readLocalDeletions(scope);
+			if (hint.sources.some(source => deleted.has(source))) { return true; }
+			if (scope === StorageScope.WORKSPACE && this.studioPeers?.hasDeletedSource(hint.sources)) { return true; }
+			// A listener can run during a large clear or a failed marker write.
+			for (const [id, pending] of this._deletingHistory) {
+				if (pending.scope === scope && hint.sources.includes(localDeletionDigest(id))) { return true; }
+			}
+		} catch { /* No access or availability decision depends on these hints. */ }
+		return false;
+	}
+
+	async removeHistoryEntry(sessionResource: URI): Promise<void> {
+		await this.deleteLocalHistory(new Map([[this.toLocalSessionId(sessionResource), sessionResource]]));
 	}
 
 	async clearAllHistoryEntries(): Promise<void> {
-		await this._chatSessionStore.clearAllSessions();
+		const sessions = new Map<string, URI>();
+		const index = await this._chatSessionStore.getIndex();
+		for (const [id, entry] of Object.entries(index)) {
+			if (entry.isExternal || entry.isEmpty || entry.initialLocation !== ChatAgentLocation.Chat) { continue; }
+			const resource = LocalChatSessionUri.forSession(id);
+			if (!this._sessionModels.has(resource)) { sessions.set(id, resource); }
+		}
+		// Widgets may already have opened new, empty sessions. Other consumers
+		// can still hold references to the old ones, including unsaved turns.
+		for (const model of this._sessionModels.values()) {
+			if (this.shouldBeInHistory(model) && model.hasRequests) {
+				sessions.set(model.sessionId, model.sessionResource);
+			}
+		}
+		await this.deleteLocalHistory(sessions);
+	}
+
+	private async deleteLocalHistory(sessions: ReadonlyMap<string, URI>): Promise<void> {
+		if (!sessions.size) { return; }
+		const pending = new Set<Promise<void>>();
+		const fresh = new Map<string, URI>();
+		for (const [id, resource] of sessions) {
+			const deletion = this._deletingHistory.get(id)?.deletion;
+			if (deletion) { pending.add(deletion); }
+			else { fresh.set(id, resource); }
+		}
+		// Revoke live references before any disposal or shutdown save can requeue
+		// their contents. Queue the deletes ahead of listeners refreshing history.
+		if (fresh.size) {
+			const scope = this.isEmptyWindow ? StorageScope.APPLICATION : StorageScope.WORKSPACE;
+			const deletion = this._chatSessionStore.deleteSessions([...fresh.keys()]).finally(() => {
+				for (const id of fresh.keys()) { this._deletingHistory.delete(id); }
+			});
+			pending.add(deletion);
+			const digests = new Set(this.readLocalDeletions(scope));
+			for (const [id, resource] of fresh) {
+				this._deletingHistory.set(id, { deletion, scope });
+				this._sessionModels.get(resource)?.markDeleted();
+				try { forgetSessionRules(this.storageService, scope, resource); }
+				catch { this.logService.warn('ChatService: Could not clear session rules'); }
+				const digest = localDeletionDigest(id);
+				digests.delete(digest);
+				digests.add(digest);
+			}
+			try {
+				this.storageService.store(localDeletionsKey, [...digests].slice(-maxLocalDeletions), scope, StorageTarget.MACHINE);
+			} catch {
+				this.logService.warn('ChatService: Could not persist local history deletion markers');
+			}
+			try {
+				// Retain the source digest on other owners so reopening their history
+				// can show a warning without restoring or opening the deleted session.
+				const hints = this.readNestedSources(scope);
+				const live = [...hints.values()].filter(hint => !digests.has(hint.owner));
+				if (live.length !== hints.size) { this.writeNestedSources(scope, live); }
+			} catch {
+				this.logService.warn('ChatService: Could not clear nested source hints');
+			}
+			this._onDidDisposeSession.fire({ sessionResources: [...fresh.values()], reason: 'cleared' });
+		}
+		await Promise.all(pending);
 	}
 
 	startNewLocalSession(location: ChatAgentLocation, options?: IChatSessionStartOptions): IChatModelReference {
@@ -518,6 +743,7 @@ export class ChatService extends Disposable implements IChatService {
 	}
 
 	acquireExistingSession(sessionResource: URI, debugOwner?: string): IChatModelReference | undefined {
+		if (this._sessionModels.get(sessionResource)?.isDeleted) { return undefined; }
 		return this._sessionModels.acquireExisting(sessionResource, debugOwner ?? 'ChatService#acquireExistingSession');
 	}
 
@@ -526,6 +752,8 @@ export class ChatService extends Disposable implements IChatService {
 	}
 
 	private async acquireOrRestoreLocalSession(sessionResource: URI, debugOwner?: string): Promise<IChatModelReference | undefined> {
+		const localSessionId = this.toLocalSessionId(sessionResource);
+		if (this._deletingHistory.has(localSessionId) || this._sessionModels.get(sessionResource)?.isDeleted) { return undefined; }
 		this.trace('acquireOrRestoreSession', `${sessionResource}`);
 		const existingRef = this.acquireExistingSession(sessionResource, debugOwner);
 		if (existingRef) {
@@ -537,13 +765,11 @@ export class ChatService extends Disposable implements IChatService {
 			this._transferredSessionResource = undefined;
 			sessionData = await this._chatSessionStore.readTransferredSession(sessionResource);
 		} else {
-			const localSessionId = LocalChatSessionUri.parseLocalSessionId(sessionResource);
-			if (localSessionId) {
-				sessionData = await this._chatSessionStore.readSession(localSessionId);
-			}
+			sessionData = await this._chatSessionStore.readSession(localSessionId);
 		}
 
-		if (!sessionData) {
+		// A queued read may have started before deletion and returned afterwards.
+		if (!sessionData || this._deletingHistory.has(localSessionId)) {
 			return undefined;
 		}
 
@@ -848,12 +1074,50 @@ export class ChatService extends Disposable implements IChatService {
 		return modelRef;
 	}
 
+	/** A saved selection is not a template or an agent ID. Rebind to the
+	 * local core agent only. The agent checks the selected project's version. */
+	private studioSlashRoute(resource: URI, text: string, value: unknown, options?: IChatSendRequestOptions) {
+		const selection = readSlashSelection(value);
+		const input = parseSlashInput(text);
+		const agent = this.chatAgentService.getAgent('ai-studio.chat');
+		if (!selection || !input || input.name !== selection.name || (input.source && input.source !== selection.source)
+			|| getChatSessionType(resource) !== localChatSessionType || !agent?.isCore
+			|| options?.agentId || options?.slashCommand || options?.isSystemInitiated || options?.studioDelegationRetry
+			|| (options?.agentIdSilent && options.agentIdSilent !== agent.id)) {
+			return undefined;
+		}
+		return { agent, options: { ...options, studioSlash: selection, agentIdSilent: agent.id, noCommandDetection: true } };
+	}
+
 	async resendRequest(request: IChatRequestModel, options?: IChatSendRequestOptions): Promise<void> {
 		const model = this._sessionModels.get(request.session.sessionResource);
 		if (!model && model !== request.session) {
 			throw new Error(`Unknown session: ${request.session.sessionResource}`);
 		}
 
+		const replayProvider = studioReplayProvider(request, this.configurationService);
+		if (replayProvider === false) {
+			this.logService.warn('AI Studio skipped a retry because the model provider changed.');
+			return;
+		}
+		const check = replayProvider ? this.instantiationService.invokeFunction(prepareStudioPdfReplay, request) : undefined;
+		const replay = check ? await check : undefined;
+		const studio = replay ? this.chatAgentService.getAgent('ai-studio.chat') : undefined;
+		if (replay === false || (replay && (!studio?.isCore || model !== this.getSession(model.sessionResource)
+			|| !model.getRequests().some(item => item === request) || model.requestInProgress.get() || model.getPendingRequests().length
+			|| studioReplayProvider(request, this.configurationService) !== replayProvider
+			|| request.message.parts.some(part => part instanceof ChatRequestSlashCommandPart || part instanceof ChatRequestAgentPart && part.agent.id !== studio.id)))) {
+			this.instantiationService.invokeFunction(a => a.get(INotificationService).warn(studioPdfReplayUnavailable));
+			return;
+		}
+		const marker = request.response?.result?.metadata?.studioSlash;
+		const route = marker === undefined ? undefined : this.studioSlashRoute(model.sessionResource, request.message.text, marker, options);
+		if (options?.studioSlash !== undefined || (marker !== undefined && (!route || request.response?.agent?.id !== route.agent.id))) {
+			// Do not cancel a running turn or remove the original response on a bad replay.
+			this.logService.warn(studioSlashUnavailable);
+			return;
+		}
+		options = route?.options ?? options;
 		const cts = this._pendingRequests.get(request.session.sessionResource);
 		if (cts) {
 			this.trace('resendRequest', `Session ${request.session.sessionResource} already has a pending request, cancelling...`);
@@ -862,17 +1126,21 @@ export class ChatService extends Disposable implements IChatService {
 
 		const location = options?.location ?? model.initialLocation;
 		const attempt = options?.attempt ?? 0;
-		const enableCommandDetection = !options?.noCommandDetection;
-		const defaultAgent = this.chatAgentService.getDefaultAgent(location, options?.modeInfo?.kind)!;
+		const enableCommandDetection = !replay && !options?.noCommandDetection;
+		const defaultAgent = route?.agent ?? studio ?? this.chatAgentService.getDefaultAgent(location, options?.modeInfo?.kind)!;
 
-		model.removeRequest(request.id, ChatRequestRemovalReason.Resend);
+		// The file can change again during activation or extraction. Keep the
+		// previous reply until the agent has verified the same pages and version.
+		if (!replay) { model.removeRequest(request.id, ChatRequestRemovalReason.Resend); }
 
 		const resendOptions: IChatSendRequestOptions = {
 			...options,
+			studioReplayProvider: replayProvider,
 			locationData: request.locationData,
-			attachedContext: request.attachedContext,
+			attachedContext: replay?.entries ?? request.attachedContext,
 		};
-		await this._sendRequestAsync(model, model.sessionResource, request.message, attempt, enableCommandDetection, defaultAgent, location, resendOptions).responseCompletePromise;
+		const message = route ? this.parseChatRequest(model.sessionResource, request.message.text, location, resendOptions) : request.message;
+		await this._sendRequestAsync(model, model.sessionResource, message, attempt, enableCommandDetection, defaultAgent, location, resendOptions, replay).responseCompletePromise;
 	}
 
 	private queuePendingRequest(model: ChatModel, sessionResource: URI, request: string, options: IChatSendRequestOptions): ChatSendResultQueued {
@@ -907,7 +1175,7 @@ export class ChatService extends Disposable implements IChatService {
 	}
 
 	async sendRequest(sessionResource: URI, request: string, options?: IChatSendRequestOptions): Promise<ChatSendResult> {
-		this.trace('sendRequest', `sessionResource: ${sessionResource.toString()}, message: ${request.substring(0, 20)}${request.length > 20 ? '[...]' : ''}}`);
+		this.trace('sendRequest', `sessionResource: ${sessionResource.toString()}, length: ${request.length}`);
 
 		if (!request.trim() && !options?.slashCommand && !options?.agentId && !options?.agentIdSilent) {
 			this.trace('sendRequest', 'Rejected empty message');
@@ -918,6 +1186,38 @@ export class ChatService extends Disposable implements IChatService {
 		if (!model) {
 			throw new Error(`Unknown session: ${sessionResource}`);
 		}
+
+		// A comparison appends a new local request. It must never consume pending
+		// edits, truncate a checkpoint, enter a queue, or dispatch a slash command.
+		let marker: unknown = options?.studioSlash;
+		const retry = options?.studioDelegationRetry ?? options?.studioRetry;
+		if (retry) {
+			const requests = model.getRequests();
+			const original = requests.find(item => item.id === retry.sourceRequestId);
+			if (getChatSessionType(sessionResource) !== localChatSessionType || options?.queue || model.checkpoint
+				|| model.getPendingRequests().length || requests.some(item => item.shouldBeRemovedOnSend)
+				|| !original?.response?.isComplete || original.response.agent?.id !== 'ai-studio.chat'
+				|| (options?.studioRetry && getPromptText(original.message).message !== request) || !this.chatAgentService.getAgent('ai-studio.chat')) {
+				return { kind: 'rejected', reason: localize('studio.retryUnavailable', '原提问已变化或还有待处理的消息，无法只读再试。') };
+			}
+			marker = options?.studioDelegationRetry ? undefined : original.response.result?.metadata?.studioSlash;
+			options = options?.studioDelegationRetry
+				? {
+					studioDelegationRetry: options.studioDelegationRetry, studioTeamSubmission: options.studioTeamSubmission,
+					userSelectedTools: options.userSelectedTools, agentIdSilent: 'ai-studio.chat', noCommandDetection: true,
+				}
+				: { studioRetry: options?.studioRetry, agentIdSilent: 'ai-studio.chat', noCommandDetection: true, attachedContext: options?.attachedContext };
+		}
+
+		const team = options?.studioTeamSubmission && !options.studioDelegationRetry
+			? studioTeamRoute(sessionResource, options.location ?? model.initialLocation, this.chatAgentService.getAgent('ai-studio.chat'), options)
+			: undefined;
+		if (options?.studioTeamSubmission && !options.studioDelegationRetry && !team) {
+			return { kind: 'rejected', reason: localize('studio.teamUnavailable', '请在 AI Studio 本地聊天中直接发送模型任务。') };
+		}
+		const route = team ?? (marker === undefined ? undefined : this.studioSlashRoute(sessionResource, request, marker, options));
+		if (marker !== undefined && !route) { return { kind: 'rejected', reason: studioSlashUnavailable }; }
+		options = route?.options ?? options;
 
 		let tempRef: IChatModelReference | undefined;
 		let newSessionResource: URI | undefined;
@@ -991,7 +1291,7 @@ export class ChatService extends Disposable implements IChatService {
 			const defaultAgent = this.chatAgentService.getDefaultAgent(location, options?.modeInfo?.kind)!;
 
 			const parsedRequest = this.parseChatRequest(sessionResource, request, location, options);
-			const silentAgent = options?.agentIdSilent ? this.chatAgentService.getAgent(options.agentIdSilent) : undefined;
+			const silentAgent = route?.agent ?? (options?.agentIdSilent ? this.chatAgentService.getAgent(options.agentIdSilent) : undefined);
 			const agent = silentAgent ?? parsedRequest.parts.find((r): r is ChatRequestAgentPart => r instanceof ChatRequestAgentPart)?.agent ?? defaultAgent;
 			const agentSlashCommandPart = parsedRequest.parts.find((r): r is ChatRequestAgentSubcommandPart => r instanceof ChatRequestAgentSubcommandPart);
 
@@ -1015,6 +1315,12 @@ export class ChatService extends Disposable implements IChatService {
 	}
 
 	private parseChatRequest(sessionResource: URI, request: string, location: ChatAgentLocation, options: IChatSendRequestOptions | undefined): IParsedChatRequest {
+		if (options?.studioTeamSubmission || options?.studioSlash || options?.studioRetry || options?.studioDelegationRetry) {
+			const lines = request.split(/\r\n|\r|\n/);
+			return { text: request, parts: [new ChatRequestTextPart(new OffsetRange(0, request.length), {
+				startLineNumber: 1, startColumn: 1, endLineNumber: lines.length, endColumn: lines.at(-1)!.length + 1,
+			}, request)] };
+		}
 		let parserContext = options?.parserContext;
 		let contextAgent = parserContext?.forcedAgent ?? parserContext?.selectedAgent;
 		if (options?.agentId) {
@@ -1053,13 +1359,13 @@ export class ChatService extends Disposable implements IChatService {
 		return newTokenSource.token;
 	}
 
-	private _sendRequestAsync(model: ChatModel, sessionResource: URI, parsedRequest: IParsedChatRequest, attempt: number, enableCommandDetection: boolean, defaultAgent: IChatAgentData, location: ChatAgentLocation, options?: IChatSendRequestOptions): IChatSendRequestResponseState {
+	private _sendRequestAsync(model: ChatModel, sessionResource: URI, parsedRequest: IParsedChatRequest, attempt: number, enableCommandDetection: boolean, defaultAgent: IChatAgentData, location: ChatAgentLocation, options?: IChatSendRequestOptions, replay?: StudioPdfReplay): IChatSendRequestResponseState {
 		const followupsCancelToken = this.refreshFollowupsCancellationToken(sessionResource);
 		let request: ChatRequestModel | undefined;
 		const agentPart = parsedRequest.parts.find((r): r is ChatRequestAgentPart => r instanceof ChatRequestAgentPart);
 		const agentSlashCommandPart = parsedRequest.parts.find((r): r is ChatRequestAgentSubcommandPart => r instanceof ChatRequestAgentSubcommandPart);
 		const commandPart = parsedRequest.parts.find((r): r is ChatRequestSlashCommandPart => r instanceof ChatRequestSlashCommandPart);
-		const requests = [...model.getRequests()];
+		const requests = replay ? model.getRequests().filter(item => item.id !== replay.sourceRequestId) : [...model.getRequests()];
 		const requestTelemetry = this.instantiationService.createInstance(ChatRequestTelemetry, {
 			agent: agentPart?.agent ?? defaultAgent,
 			agentSlashCommandPart,
@@ -1072,6 +1378,10 @@ export class ChatService extends Disposable implements IChatService {
 
 		let gotProgress = false;
 		const requestType = commandPart ? 'slashCommand' : 'string';
+		// A cancellation or startup failure can precede agent invocation. Keep
+		// its original selection for resend, preferring the agent's resolved root.
+		const withSelection = (result: IChatAgentResult): IChatAgentResult => options?.studioSlash && result.metadata?.studioSlash === undefined
+			? { ...result, metadata: { ...result.metadata, studioSlash: options.studioSlash } } : result;
 
 		const responseCreated = new DeferredPromise<IChatResponseModel>();
 		let responseCreatedComplete = false;
@@ -1087,7 +1397,6 @@ export class ChatService extends Disposable implements IChatService {
 		const token = source.token;
 		const sendRequestInternal = async () => {
 			const progressCallback = (progress: IChatProgress[]) => {
-				console.log('[ChatServiceImpl] progressCallback called, items=%d, cancelled=%s', progress.length, token.isCancellationRequested);
 				if (token.isCancellationRequested) {
 					return;
 				}
@@ -1103,15 +1412,14 @@ export class ChatService extends Disposable implements IChatService {
 
 					if (progressItem.kind === 'markdownContent') {
 						this.trace('sendRequest', `Provider returned progress for session ${model.sessionResource}, ${progressItem.content.value.length} chars`);
-						console.log('[ChatServiceImpl] progressCallback markdownContent, chars=%d, hasRequest=%s', progressItem.content.value.length, !!request);
 					} else {
-						this.trace('sendRequest', `Provider returned progress: ${JSON.stringify(progressItem)}`);
+						this.trace('sendRequest', `Provider returned progress: ${progressItem.kind}`);
 					}
 
 					if (request) {
 						model.acceptResponseProgress(request, progressItem, !isLast);
 					} else {
-						console.log('[ChatServiceImpl] progressCallback: request is null, dropping progress!');
+						this.trace('sendRequest', 'Dropping progress without an active request');
 					}
 				}
 				completeResponseCreated();
@@ -1145,7 +1453,7 @@ export class ChatService extends Disposable implements IChatService {
 								settingsArg
 							), { isTrusted: { enabledCommands: ['workbench.action.openSettings'] } }),
 						});
-						model.setResponse(request, {});
+						model.setResponse(request, withSelection({}));
 						request.response?.complete();
 						store.dispose();
 						return;
@@ -1226,6 +1534,7 @@ export class ChatService extends Disposable implements IChatService {
 					request,
 				});
 
+				if (options?.studioSlash && !request.response?.result) { model.setResponse(request, withSelection({})); }
 				model.cancelRequest(request);
 			}));
 
@@ -1251,7 +1560,7 @@ export class ChatService extends Disposable implements IChatService {
 					const hasDisabledClaudeHooks = hooksResult.hasDisabledClaudeHooks;
 
 					// --- Step 3: Merge instructions and resolved variables into variableData ---
-					const allContext = this.prepareContext(request.attachedContext);
+					const allContext = options?.studioDelegationRetry ? [] : options?.studioRetry ? [...(request.attachedContext ?? [])] : this.prepareContext(request.attachedContext);
 					if (instructionEntries.length > 0) {
 						allContext.push(...instructionEntries);
 					}
@@ -1282,6 +1591,12 @@ export class ChatService extends Disposable implements IChatService {
 						const agentRequest: IChatAgentRequest = {
 							sessionResource: model.sessionResource,
 							requestId: thisRequest.id,
+							studioSlash: options?.studioSlash,
+							studioTeamSubmission: agent.id === 'ai-studio.chat' ? options?.studioTeamSubmission : undefined,
+							studioReplayProvider: options?.studioReplayProvider,
+							studioPdfReplay: replay?.expected,
+							studioRetry: options?.studioRetry,
+							studioDelegationRetry: options?.studioDelegationRetry,
 							agentId: agent.id,
 							message,
 							command: command?.name,
@@ -1357,7 +1672,8 @@ export class ChatService extends Disposable implements IChatService {
 					await this.extensionService.activateByEvent(`onChatParticipant:${agent.id}`);
 
 					// Recompute history in case the agent or command changed
-					const history = this.getHistoryEntriesFromModel(requests, location, agent.id);
+					const previous = options?.studioRetry ? requests.slice(0, Math.max(0, requests.findIndex(r => r.id === options?.studioRetry?.sourceRequestId))) : requests;
+					const history = this.getHistoryEntriesFromModel(previous, location, agent.id);
 					const requestProps = buildAgentRequest(agent, command, enableCommandDetection, !!detectedAgent);
 					this.generateInitialChatTitleIfNeeded(model, requestProps, defaultAgent, token);
 					const pendingRequest = this._pendingRequests.get(sessionResource);
@@ -1384,7 +1700,8 @@ export class ChatService extends Disposable implements IChatService {
 					}
 
 					// MCP autostart: only run for native VS Code sessions (sidebar, new editors) but not for extension contributed sessions that have inputType set.
-					if (model.canUseTools) {
+					// AI Studio owns its bounded, per-connection startup and required checks.
+					if (agent.id !== 'ai-studio.chat' && model.canUseTools && !options?.studioRetry && !options?.studioDelegationRetry) {
 						const autostartResult = new ChatMcpServersStarting(this.mcpService.autostart(token));
 						if (!autostartResult.isEmpty) {
 							progressCallback([autostartResult]);
@@ -1392,6 +1709,9 @@ export class ChatService extends Disposable implements IChatService {
 						}
 					}
 
+					if ((options?.studioSlash || replay) && this.chatAgentService.getAgent(agent.id) !== agent) {
+						throw new ErrorNoTelemetry(studioSlashUnavailable);
+					}
 					const agentResult = await this.chatAgentService.invokeAgent(agent.id, requestProps, progressCallback, history, token);
 					rawResult = agentResult;
 					agentOrCommandFollowups = this.chatAgentService.getFollowups(agent.id, requestProps, agentResult, history, followupsCancelToken);
@@ -1448,7 +1768,7 @@ export class ChatService extends Disposable implements IChatService {
 						request,
 					});
 
-					model.setResponse(request, rawResult);
+					model.setResponse(request, withSelection(rawResult));
 					completeResponseCreated();
 					this.trace('sendRequest', `Provider returned response for session ${model.sessionResource}`);
 
@@ -1460,6 +1780,10 @@ export class ChatService extends Disposable implements IChatService {
 						&& !token.isCancellationRequested
 						&& !request.response?.response.value.some(v => v.kind === 'confirmation' && !v.isUsed);
 					request.response?.complete();
+
+					if (replay && !rawResult.errorDetails && !token.isCancellationRequested) {
+						model.removeRequest(replay.sourceRequestId, ChatRequestRemovalReason.Resend);
+					}
 
 					if (agentOrCommandFollowups) {
 						const completedRequest = request;
@@ -1482,7 +1806,7 @@ export class ChatService extends Disposable implements IChatService {
 						request,
 					});
 					const rawResult: IChatAgentResult = { errorDetails: { message: err.message } };
-					model.setResponse(request, rawResult);
+					model.setResponse(request, withSelection(rawResult));
 					completeResponseCreated();
 					request.response?.complete();
 				}
@@ -1546,7 +1870,19 @@ export class ChatService extends Disposable implements IChatService {
 			return;
 		}
 
-		// Dequeue all consecutive steering requests and combine them into one
+		// Revalidate restored options before touching the queue. Leave a stale
+		// command available to edit rather than passing it to the default agent.
+		const first = model.getPendingRequests()[0];
+		const marker = first?.sendOptions.studioSlash;
+		const route = marker === undefined ? undefined : this.studioSlashRoute(model.sessionResource, first.request.message.text, marker, first.sendOptions);
+		if (marker !== undefined && !route) {
+			this.logService.warn(studioSlashUnavailable);
+			this._queuedRequestDeferreds.get(first.request.id)?.complete({ kind: 'rejected', reason: studioSlashUnavailable });
+			this._queuedRequestDeferreds.delete(first.request.id);
+			return;
+		}
+
+		// Dequeue consecutive compatible steering requests and combine them into one
 		const steeringRequests = model.dequeueAllSteeringRequests();
 
 		// Then dequeue a single non-steering request if no steering was found
@@ -1583,13 +1919,13 @@ export class ChatService extends Disposable implements IChatService {
 		const mergedTerminalExecutionId = terminalIds.size === 1 ? [...terminalIds][0] : undefined;
 
 		const sendOptions: IChatSendRequestOptions = {
-			...firstRequest.sendOptions,
+			...(route?.options ?? firstRequest.sendOptions),
 			terminalExecutionId: mergedTerminalExecutionId,
 			attachedContext: allRequests.flatMap(req => req.request.variableData.variables.slice()),
 		};
 
 		const location = sendOptions.location ?? sendOptions.locationData?.type ?? model.initialLocation;
-		const defaultAgent = this.chatAgentService.getDefaultAgent(location, sendOptions.modeInfo?.kind);
+		const defaultAgent = route?.agent ?? this.chatAgentService.getDefaultAgent(location, sendOptions.modeInfo?.kind);
 		if (!defaultAgent) {
 			this.logService.warn('processNextPendingRequest', `No default agent for location ${location}`);
 			for (const deferred of deferreds) {
@@ -1601,7 +1937,9 @@ export class ChatService extends Disposable implements IChatService {
 		// For multiple steering requests, combine texts and re-parse; otherwise use as-is
 		let parsedRequest: IParsedChatRequest;
 		try {
-			if (allRequests.length > 1) {
+			if (route) {
+				parsedRequest = this.parseChatRequest(model.sessionResource, firstRequest.request.message.text, location, sendOptions);
+			} else if (allRequests.length > 1) {
 				const combinedText = allRequests.map(req => req.request.message.text).join('\n\n');
 				// message.text already includes agent/slash-command prefixes from the
 				// original parse, so clear them to avoid double-prefixing.
@@ -1622,7 +1960,7 @@ export class ChatService extends Disposable implements IChatService {
 			return;
 		}
 
-		const silentAgent = sendOptions.agentIdSilent ? this.chatAgentService.getAgent(sendOptions.agentIdSilent) : undefined;
+		const silentAgent = route?.agent ?? (sendOptions.agentIdSilent ? this.chatAgentService.getAgent(sendOptions.agentIdSilent) : undefined);
 		const agent = silentAgent ?? parsedRequest.parts.find((r): r is ChatRequestAgentPart => r instanceof ChatRequestAgentPart)?.agent ?? defaultAgent;
 		const agentSlashCommandPart = parsedRequest.parts.find((r): r is ChatRequestAgentSubcommandPart => r instanceof ChatRequestAgentSubcommandPart);
 

@@ -197,7 +197,9 @@ export class ChatRequestParser {
 
 	private tryToParseSlashCommand(remainingMessage: string, fullMessage: string, offset: number, position: IPosition, parts: ReadonlyArray<IParsedChatRequestPart>, location: ChatAgentLocation, context?: IChatParserContext): ChatRequestSlashCommandPart | ChatRequestAgentSubcommandPart | ChatRequestSlashPromptPart | undefined {
 		const nextSlashMatch = remainingMessage.match(slashReg);
-		if (!nextSlashMatch) {
+		// A word boundary before another path separator is not the end of
+		// a command. For instance, /clear/file.ts must never invoke /clear.
+		if (!nextSlashMatch || /[\\/]/.test(remainingMessage.charAt(nextSlashMatch[0].length))) {
 			return;
 		}
 

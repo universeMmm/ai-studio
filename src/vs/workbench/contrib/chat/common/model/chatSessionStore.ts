@@ -45,7 +45,6 @@ export class ChatSessionStore extends Disposable {
 
 	private readonly storeQueue = new Sequencer();
 
-	private storeTask: Promise<void> | undefined;
 	private shuttingDown = false;
 
 	constructor(
@@ -84,12 +83,13 @@ export class ChatSessionStore extends Disposable {
 		}));
 
 		this._register(this.lifecycleService.onWillShutdown(e => {
-			this.shuttingDown = true;
-			if (!this.storeTask) {
-				return;
-			}
-
-			e.join(this.storeTask, {
+			// Storage can emit its final synchronous onWillSaveState later in this
+			// same shutdown event. Let all listeners enqueue their writes, then
+			// join the entire queue, including saves already in progress.
+			e.join(Promise.resolve().then(() => {
+				this.shuttingDown = true;
+				return this.storeQueue.queue(() => Promise.resolve());
+			}), {
 				id: 'join.chatSessionStore',
 				label: localize('join.chatSessionStore', "Saving chat history")
 			});
@@ -187,20 +187,15 @@ export class ChatSessionStore extends Disposable {
 			return;
 		}
 
-		try {
-			this.storeTask = this.storeQueue.queue(async () => {
-				try {
-					await Promise.all(sessions.map(session => this.writeSession(session)));
-					await this.trimEntries();
-					await this.flushIndex();
-				} catch (e) {
-					this.reportError('storeSessions', 'Error storing chat sessions', e);
-				}
-			});
-			await this.storeTask;
-		} finally {
-			this.storeTask = undefined;
-		}
+		await this.storeQueue.queue(async () => {
+			try {
+				await Promise.all(sessions.map(session => this.writeSession(session)));
+				await this.trimEntries();
+				await this.flushIndex();
+			} catch (e) {
+				this.reportError('storeSessions', 'Error storing chat sessions', e);
+			}
+		});
 	}
 
 	async storeSessionsMetadataOnly(sessions: ChatModel[]): Promise<void> {
@@ -209,19 +204,14 @@ export class ChatSessionStore extends Disposable {
 			return;
 		}
 
-		try {
-			this.storeTask = this.storeQueue.queue(async () => {
-				try {
-					await Promise.all(sessions.map(session => this.writeSessionMetadataOnly(session)));
-					await this.flushIndex();
-				} catch (e) {
-					this.reportError('storeSessions', 'Error storing chat sessions', e);
-				}
-			});
-			await this.storeTask;
-		} finally {
-			this.storeTask = undefined;
-		}
+		await this.storeQueue.queue(async () => {
+			try {
+				await Promise.all(sessions.map(session => this.writeSessionMetadataOnly(session)));
+				await this.flushIndex();
+			} catch (e) {
+				this.reportError('storeSessions', 'Error storing chat sessions', e);
+			}
+		});
 	}
 
 	async storeTransferSession(transferData: IChatTransfer, session: ChatModel): Promise<void> {
@@ -483,17 +473,17 @@ export class ChatSessionStore extends Disposable {
 	}
 
 	async deleteSession(sessionId: string): Promise<void> {
-		await this.storeQueue.queue(async () => {
-			await this.internalDeleteSession(sessionId);
-			await this.flushIndex();
-		});
+		await this.deleteSessions([sessionId]);
 	}
 
 	async clearAllSessions(): Promise<void> {
+		await this.deleteSessions();
+	}
+
+	/** Flush once for a batch, including sessions pending their first save. */
+	async deleteSessions(sessionIds?: readonly string[]): Promise<void> {
 		await this.storeQueue.queue(async () => {
-			const index = this.internalGetIndex();
-			const entries = Object.keys(index.entries);
-			this.logService.info(`ChatSessionStore: Clearing ${entries.length} chat sessions`);
+			const entries = sessionIds ?? Object.keys(this.internalGetIndex().entries);
 			await Promise.all(entries.map(entry => this.internalDeleteSession(entry)));
 			await this.flushIndex();
 		});

@@ -6,6 +6,8 @@
 import * as assert from 'assert';
 import { URI } from '../../../src/vs/base/common/uri.js';
 import { VSBuffer } from '../../../src/vs/base/common/buffer.js';
+import { upcastPartial } from '../../../src/vs/base/test/common/mock.js';
+import type { IFileStatWithMetadata } from '../../../src/vs/platform/files/common/files.js';
 import type { AIMessage } from '../../../src/vs/platform/ai/common/aiTypes.js';
 import { ConversationMemory, mergeArchivedReasoning } from '../../../src/vs/platform/ai/common/conversationMemory.js';
 import { createAgentDeps, createTestAgent } from './helpers/testMocks.js';
@@ -19,9 +21,9 @@ suite('Reasoning conversation memory', () => {
 			return {} as Awaited<ReturnType<typeof deps.fileService.writeFile>>;
 		};
 		deps.fileService.readFile = async resource => ({ value: VSBuffer.fromString(files.get(resource.fsPath) ?? '') } as Awaited<ReturnType<typeof deps.fileService.readFile>>);
-		deps.fileService.resolve = async resource => ({
-			children: [...files.keys()].filter(path => path.startsWith(resource.fsPath + '/')).map(path => ({ name: path.slice(path.lastIndexOf('/') + 1), resource: URI.file(path), isDirectory: false })),
-		} as Awaited<ReturnType<typeof deps.fileService.resolve>>);
+		deps.fileService.resolve = async resource => upcastPartial<IFileStatWithMetadata>({
+			children: [...files.keys()].filter(path => path.startsWith(resource.fsPath + '/')).map(path => upcastPartial<IFileStatWithMetadata>({ name: path.slice(path.lastIndexOf('/') + 1), resource: URI.file(path), isDirectory: false })),
+		});
 		deps.contextService.buildContext = async input => [...input.memory.toMessages(), { role: 'user', content: input.instruction }];
 		const requests: AIMessage[][] = [];
 		let completedTurns = 0;

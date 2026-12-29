@@ -33,9 +33,13 @@ const input: AIMessage[] = [
 
 async function stream(provider: IAIProvider, events: unknown[], messages = input, fragmented = false) {
 	const original = globalThis.fetch;
-	let body;
+	const requests: {
+		messages: { role: string; tool_calls?: { id: string }[] }[];
+		system?: unknown;
+		stream_options?: { include_usage: boolean };
+	}[] = [];
 	globalThis.fetch = async (_url, init) => {
-		body = JSON.parse(String(init?.body));
+		requests.push(JSON.parse(String(init?.body)));
 		const data = new TextEncoder().encode(events.map(event => 'data: ' + (typeof event === 'string' ? event : JSON.stringify(event))).join('\r\n\r\n'));
 		if (!fragmented) { return new Response(data); }
 		return new Response(new ReadableStream({
@@ -54,7 +58,8 @@ async function stream(provider: IAIProvider, events: unknown[], messages = input
 				onError: reject, onDone: resolve,
 			});
 		});
-		return { body, reason, usage, calls };
+		assert.strictEqual(requests.length, 1);
+		return { body: requests[0], reason, usage, calls };
 	} finally {
 		globalThis.fetch = original;
 		provider.dispose();
@@ -139,8 +144,8 @@ suite('Provider streaming', () => {
 		]);
 		assert.strictEqual(reason, 'max_tokens');
 		assert.deepStrictEqual(usage, { inputTokens: 19, outputTokens: 7 });
-		assert.strictEqual(body.stream_options.include_usage, true);
-		assert.deepStrictEqual(body.messages.filter((msg: AIMessage) => msg.role === 'system'), [input[0]]);
+		assert.strictEqual(body.stream_options?.include_usage, true);
+		assert.deepStrictEqual(body.messages.filter(msg => msg.role === 'system'), [input[0]]);
 		assert.deepStrictEqual(body.messages.slice(-2), [
 			{ role: 'tool', tool_call_id: 'read1', content: 'a.png' },
 			{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AQID' } }] },
@@ -185,7 +190,7 @@ suite('Multi-tool provider protocol', () => {
 			{ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }, '[DONE]',
 		], previous, true);
 		assert.deepStrictEqual(calls.map(c => [c.id, c.input, !!c.inputError]), [['first', { path: '好' }, false], ['second', {}, true]]);
-		assert.deepStrictEqual(body.messages.at(-4).tool_calls.map((c: { id: string }) => c.id), ['ok', 'no', 'err']);
+		assert.deepStrictEqual(body.messages.at(-4)?.tool_calls?.map(call => call.id), ['ok', 'no', 'err']);
 		assert.deepStrictEqual(body.messages.slice(-3), [
 			{ role: 'tool', tool_call_id: 'ok', content: 'file' }, { role: 'tool', tool_call_id: 'no', content: '[denied] user declined' },
 			{ role: 'tool', tool_call_id: 'err', content: '[error] missing path' },

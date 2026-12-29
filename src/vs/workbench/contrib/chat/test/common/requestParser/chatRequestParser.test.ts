@@ -83,6 +83,17 @@ suite('ChatRequestParser', () => {
 		await assertSnapshot(result);
 	});
 
+	test('a path beginning with a command name remains literal text', () => {
+		const slashCommandService = mockObject<IChatSlashCommandService>()({ _serviceBrand: undefined });
+		slashCommandService.getCommands.returns([{ command: 'clear' }]);
+		instantiationService.stub(IChatSlashCommandService, slashCommandService);
+		const parser = instantiationService.createInstance(ChatRequestParser);
+		for (const text of ['/clear/file.ts', '/clear\\data', '  /clear/a b.txt', '/clear/']) {
+			const { parts } = parser.parseChatRequest(testSessionUri, text);
+			assert.deepStrictEqual(parts.map(p => [p.kind, p.text]), [['text', text]]);
+		}
+	});
+
 	test('invalid slash command', async () => {
 		const slashCommandService = mockObject<IChatSlashCommandService>()({ _serviceBrand: undefined });
 		slashCommandService.getCommands.returns([{ command: 'fix' }]);

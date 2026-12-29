@@ -95,7 +95,7 @@ export class ChatAttachmentModel extends Disposable {
 			const allIds = Array.from(this._attachments.keys());
 			for (const id of allIds) {
 				const entry = this._attachments.get(id);
-				if (entry && !isPromptFileVariableEntry(entry)) {
+				if (entry && (!isPromptFileVariableEntry(entry) || entry.studioSkill)) {
 					this._attachments.delete(id);
 					this._fileWatchers.deleteAndDispose(id);
 					deleted.push(id);

@@ -44,6 +44,7 @@ async function ensureCompiled() {
 
 async function main() {
 	await ensureNodeModules();
+	await runProcess(npm, ['run', 'build:ai:file']);
 	await getElectron();
 	await ensureCompiled();
 

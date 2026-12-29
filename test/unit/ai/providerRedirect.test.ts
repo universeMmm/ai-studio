@@ -10,6 +10,7 @@ import { NullLogService } from '../../../src/vs/platform/log/common/log.js';
 import { AnthropicProvider } from '../../../src/vs/platform/ai/common/anthropicProvider.js';
 import { CustomProvider } from '../../../src/vs/platform/ai/common/customProvider.js';
 import type { IAIProvider } from '../../../src/vs/platform/ai/common/aiProvider.js';
+import { ModelConnectionError } from '../../../src/vs/platform/ai/common/modelTransport.js';
 import { collectAgentTurn } from '../../../src/vs/platform/ai/common/toolRuntime.js';
 
 async function listen(server: Server): Promise<string> {
@@ -61,10 +62,10 @@ suite('Provider credential redirects', () => {
 			for (const provider of providers) {
 				await assert.rejects(collectAgentTurn(provider, [{ role: 'user', content: 'fixture' }], [], {
 					model: 'fixture', maxTokens: 100, temperature: 0, thinking: false, cacheSystemPrompt: false, maxContextTokens: 1000,
-				}, new AbortController().signal), /fetch failed/);
-				await assert.rejects(completion(provider), /fetch failed/);
+				}, new AbortController().signal), ModelConnectionError);
+				await assert.rejects(completion(provider), ModelConnectionError);
 			}
-			await assert.rejects(providers[0].embed(['fixture']), /fetch failed/);
+			await assert.rejects(providers[0].embed(['fixture']), ModelConnectionError);
 			assert.equal(received.length, 5);
 			assert.equal(received.filter(request => request.authorization === 'Bearer ' + key).length, 3);
 			assert.equal(received.filter(request => request.apiKey === key).length, 2);

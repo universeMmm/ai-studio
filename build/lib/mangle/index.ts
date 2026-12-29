@@ -316,6 +316,7 @@ const skippedExportMangledFiles = [
 		buildfile.workerNotebook,
 		buildfile.workerLanguageDetection,
 		buildfile.workerLocalFileSearch,
+		buildfile.workerAIIndex,
 		buildfile.workerProfileAnalysis,
 		buildfile.workerOutputLinks,
 		buildfile.workerBackgroundTokenization,

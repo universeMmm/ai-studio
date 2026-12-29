@@ -341,6 +341,21 @@ suite('LanguageModelToolsService', () => {
 		assert.strictEqual(tools[1].id, 'testTool3');
 	});
 
+	test('Studio providers never take over short references or allow direct invocation', async () => {
+		const provider: IToolData = {
+			id: 'ai.fixture.provider.search', toolReferenceName: 'search', displayName: 'search', modelDescription: 'Test',
+			source: { type: 'extension', label: 'Provider', extensionId: new ExtensionIdentifier('fixture.provider') },
+			studioProvider: { name: 'search', capabilities: ['read'], timeoutMs: 100 },
+		};
+		assert.throws(() => service.registerToolData({ ...provider, studioProvider: undefined }), /reserved/);
+		assert.throws(() => service.registerToolData({ ...provider, id: 'ai.other.provider.search' }), /identity/);
+		store.add(service.registerTool(provider, { invoke: async () => assert.fail('requires a Studio approval') }));
+		assert.strictEqual(service.getToolByName('search'), undefined);
+		store.add(service.registerToolData({ ...provider, id: 'builtin_search', source: ToolDataSource.Internal, studioProvider: undefined }));
+		assert.strictEqual(service.getToolByName('search')?.id, 'builtin_search');
+		await assert.rejects(service.invokeTool({ toolId: provider.id, callId: 'direct', parameters: {}, context: undefined }, async () => 0, CancellationToken.None), CancellationError);
+	});
+
 	test('getToolByName', () => {
 		contextKeyService.createKey('testKey', true);
 		const toolData1: IToolData = {

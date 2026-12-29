@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { IStudioLLMProviderService, effectiveStudioLLMCapabilities } from '../../../../../platform/ai/common/llmProvider.js';
 import { localize } from '../../../../../nls.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../../base/common/event.js';
@@ -31,8 +32,10 @@ export class CustomModelProvider extends Disposable implements ILanguageModelCha
 
 	constructor(
 		@ILanguageModelsConfigurationService private readonly languageModelsConfigurationService: ILanguageModelsConfigurationService,
+		@IStudioLLMProviderService private readonly extensions: IStudioLLMProviderService,
 	) {
 		super();
+		this._register(extensions.onDidChange(() => this._onDidChange.fire()));
 		this._register(languageModelsConfigurationService.onDidChangeLanguageModelGroups(() => {
 			this._onDidChange.fire();
 		}));
@@ -48,6 +51,11 @@ export class CustomModelProvider extends Disposable implements ILanguageModelCha
 			const settings = group.settings?.[group.name] ?? {};
 			const modelId = (settings['modelId'] as string) || group.name;
 
+			const key = settings['apiType'] === 'extension' ? String(settings['endpoint'] ?? '') : undefined;
+			const entry = key !== undefined ? this.extensions.get(key) : undefined;
+			const selected = entry?.models?.find(model => model.id === modelId);
+			const capabilities = selected && entry ? effectiveStudioLLMCapabilities(entry, selected) : undefined;
+			const tools = key === undefined || (capabilities ? capabilities.tools === true : !!entry && !entry.models && settings['tools'] === true);
 			models.push({
 				identifier: `${AI_STUDIO_VENDOR_ID}:${group.name}`,
 				metadata: {
@@ -57,15 +65,16 @@ export class CustomModelProvider extends Disposable implements ILanguageModelCha
 					vendor: AI_STUDIO_VENDOR_ID,
 					version: '1.0',
 					family: modelId,
-					maxInputTokens: 128000,
+					...(key !== undefined ? { studioExtension: { key, available: !!entry && (!entry.models || !!selected) } } : {}),
+					maxInputTokens: selected?.contextWindowTokens ?? 128000,
 					maxOutputTokens: 16384,
 					isDefaultForLocation: {},
 					isUserSelectable: true,
 					targetChatSessionType: undefined,
 					capabilities: {
-						vision: settings['vision'] === true,
-						toolCalling: true,
-						agentMode: true,
+						vision: capabilities ? capabilities.vision === true : settings['vision'] === true,
+						toolCalling: tools,
+						agentMode: tools,
 					},
 				},
 			});
@@ -102,7 +111,9 @@ export function registerCustomModelProvider(
 				modelId: { type: 'string', description: localize('studio.model.modelId', '模型标识符') },
 				apiKey: { type: 'string', description: localize('studio.model.key', '模型服务的 API 密钥'), secret: true },
 				endpoint: { type: 'string', description: localize('studio.model.endpoint', '模型服务的 API 地址') },
-				apiType: { type: 'string', enum: ['openai', 'anthropic'], description: localize('studio.model.apiType', '接口类型') },
+				apiType: { type: 'string', enum: ['openai', 'anthropic', 'extension'], description: localize('studio.model.apiType', '接口类型') },
+				contextWindowTokens: { type: 'integer', minimum: 4096, maximum: 2000000, description: localize('studio.model.contextWindow', '该模型在服务列表中声明的上下文窗口') },
+				tools: { type: 'boolean', description: localize('studio.model.tools', '扩展模型支持工具调用') },
 				vision: { type: 'boolean', default: false, description: localize('studio.model.vision', '此模型支持图片输入（以模型提供商的能力说明为准）') },
 			},
 		},

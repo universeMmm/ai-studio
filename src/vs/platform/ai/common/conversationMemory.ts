@@ -21,12 +21,22 @@ export interface ConversationTurn {
 	timestamp: number;
 }
 
+export type NativeHistoryTurn = Pick<ConversationTurn, 'userMessage' | 'assistantMessage' | 'requestId'> & {
+	/** A selected conversation excerpt was scoped to the original request. */
+	readonly hasSessionExcerpt?: boolean;
+};
+
 /** Native chat history owns visible text; enrich only unambiguous matches from the same chat archive. */
 export function mergeArchivedReasoning(
-	history: readonly Pick<ConversationTurn, 'userMessage' | 'assistantMessage' | 'requestId'>[],
+	history: readonly NativeHistoryTurn[],
 	archived: readonly ConversationTurn[],
 ): Omit<ConversationTurn, 'timestamp'>[] {
-	return history.map(({ userMessage, assistantMessage, requestId }) => {
+	return history.map(({ userMessage, assistantMessage, requestId, hasSessionExcerpt }) => {
+		// Older archives may echo an excerpt in hidden reasoning. Only the
+		// visible question and answer remain eligible for these turns.
+		if (hasSessionExcerpt) {
+			return { userMessage, assistantMessage, ...(requestId ? { requestId, sourceUserMessage: userMessage } : {}) };
+		}
 		// Native response text includes tool progress and may differ from the final answer.
 		// Never fall back to text if a supplied identity or its original user text changed.
 		const matches = archived.filter(turn => requestId

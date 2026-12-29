@@ -227,6 +227,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 	private _canSelectMany: boolean = false;
 	private _manuallyManageCheckboxes: boolean = false;
 	private messageElement: HTMLElement | undefined;
+	private readonly loadFailure = this._register(new MutableDisposable<{ button: HTMLButtonElement; focusedHandle: string; dispose(): void }>());
 	private tree: Tree | undefined;
 	private treeLabels: ResourceLabels | undefined;
 	private treeViewDnd: CustomTreeViewDragAndDrop | undefined;
@@ -352,6 +353,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 	}
 
 	set dataProvider(dataProvider: ITreeViewDataProvider | undefined) {
+		this.loadFailure.clear();
 		if (dataProvider) {
 			if (this.visible) {
 				this.activate();
@@ -363,7 +365,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 				public onDidChangeEmpty: Event<void> = this._onDidChangeEmpty.event;
 
 				get isTreeEmpty(): boolean {
-					return this._isEmpty;
+					return this._isEmpty && !self.loadFailure.value;
 				}
 
 				async getChildren(element?: ITreeItem): Promise<readonly ITreeItem[] | undefined> {
@@ -408,7 +410,8 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 						childrenGroups = nodes.map(node => node.children);
 					} else {
 						nodes = nodes ?? [self.root];
-						const batchedChildren = await (nodes.length === 1 && nodes[0] instanceof Root ? doGetChildrenOrBatch(dataProvider, undefined) : doGetChildrenOrBatch(dataProvider, nodes));
+						const isRoot = nodes.length === 1 && nodes[0] instanceof Root;
+						const batchedChildren = isRoot ? await self.loadRoot(this, dataProvider) : await doGetChildrenOrBatch(dataProvider, nodes);
 						for (let i = 0; i < nodes.length; i++) {
 							const node = nodes[i];
 							node.children = batchedChildren ? batchedChildren[i] : undefined;
@@ -654,6 +657,10 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 	protected abstract activate(): void;
 
 	focus(reveal: boolean = true, revealItem?: ITreeItem): void {
+		if (this.loadFailure.value) {
+			this.loadFailure.value.button.focus();
+			return;
+		}
 		if (this.tree && this.root.children && this.root.children.length > 0) {
 			// Make sure the current selected element is revealed
 			const element = revealItem ?? this.tree.getSelection()[0];
@@ -884,7 +891,68 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 		});
 	}
 
+	private async loadRoot(owner: ITreeViewDataProvider, provider: ITreeViewDataProvider) {
+		try {
+			return await doGetChildrenOrBatch(provider, undefined);
+		} catch (error) {
+			if (!(this instanceof CustomTreeView)) { throw error; }
+			if (isCancellationError(error)) { return undefined; }
+			this.logService.error(`Error loading extension view ${this.id}`, error);
+			if (this.dataProvider === owner && !this._store.isDisposed) {
+				this.showLoadFailure();
+			}
+			return undefined;
+		}
+	}
+
+	private showLoadFailure(): void {
+		if (!this.messageElement || this.loadFailure.value) { return; }
+		const focusedHandle = this.lastActive.handle;
+		const focus = DOM.isAncestorOfActiveElement(this.domNode);
+		const error = localize('treeView.failed', '无法加载“{0}”', this.title);
+		const label = DOM.$('span', { id: generateUuid(), role: 'alert', 'aria-atomic': 'true' }, error);
+		const button = DOM.$<HTMLButtonElement>('button', { type: 'button', 'aria-describedby': label.id }, localize('treeView.retry', '重新加载'));
+		const panel = DOM.$('.tree-load-failure', undefined, DOM.$('span.codicon.codicon-warning', { 'aria-hidden': 'true' }), label, button);
+		const click = DOM.addDisposableListener(button, 'click', async () => {
+			// Keep the native button focusable while a retry is in flight.
+			if (button.getAttribute('aria-disabled') === 'true') { return; }
+			button.setAttribute('aria-disabled', 'true');
+			label.textContent = localize('treeView.loading', '正在加载“{0}”…', this.title);
+			try {
+				await this.refresh();
+			} finally {
+				if (this.loadFailure.value?.button === button) {
+					label.textContent = error;
+					button.removeAttribute('aria-disabled');
+				}
+			}
+		});
+		this.loadFailure.value = { button, focusedHandle, dispose: () => { click.dispose(); panel.remove(); } };
+		this.showMessage('');
+		this.messageElement.appendChild(panel);
+		this._onDidChangeWelcomeState.fire();
+		this.layout(this._height, this._width);
+		if (focus && this.visible) { button.focus(); }
+	}
+
+	private finishRecovery(): void {
+		const failure = this.loadFailure.value;
+		if (!failure || !this.root.children) { return; }
+		const restore = this.visible && DOM.isActiveElement(failure.button);
+		this.loadFailure.clear();
+		this.updateMessage();
+		this._onDidChangeWelcomeState.fire();
+		if (restore) {
+			const item = this.root.children.find(child => child.handle === failure.focusedHandle) ?? this.root.children[0];
+			if (item) { this.setFocus(item); }
+			else { this.focus(false); }
+		}
+	}
+
 	protected updateMessage(): void {
+		// Delayed activation and extension-supplied messages must not erase
+		// the retry button. Restore the latest message after a successful load.
+		if (this.loadFailure.value) { return; }
 		if (this._message) {
 			this.showMessage(this._message);
 		} else if (!this.dataProvider) {
@@ -1108,6 +1176,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 				this._onDidChangeSelectionAndFocus.fire({ selection: this.lastSelection, focus: this.lastActive });
 			}
 			this.refreshing = false;
+			this.finishRecovery();
 			this._onDidCompleteRefresh.fire();
 			this.updateContentAreas();
 			if (this.focused) {
@@ -1135,7 +1204,10 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 	private updateContentAreas(): void {
 		const isTreeEmpty = !this.root.children || this.root.children.length === 0;
 		// Hide tree container only when there is a message and tree is empty and not refreshing
-		if (this._messageValue && isTreeEmpty && !this.refreshing && this.treeContainer) {
+		if (this.loadFailure.value && this.treeContainer) {
+			this.treeContainer.classList.add('hide');
+			this.domNode.removeAttribute('tabindex');
+		} else if (this._messageValue && isTreeEmpty && !this.refreshing && this.treeContainer) {
 			// If there's a dnd controller then hiding the tree prevents it from being dragged into.
 			if (!this.dragAndDropController) {
 				this.treeContainer.classList.add('hide');

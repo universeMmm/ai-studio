@@ -58,6 +58,24 @@ suite('InMemory File Service', () => {
 		fixture = await createFixture(service);
 	});
 
+	test('directory size follows file creation, overwrite, moves and deletion', async () => {
+		const root = joinPath(fixture.root, 'size');
+		const target = joinPath(root, 'subdirectory');
+		const file = joinPath(root, 'file.md');
+		const moved = joinPath(target, 'file.md');
+		await service.createFolder(target);
+		await service.writeFile(file, VSBuffer.fromString('one'));
+		await service.writeFile(file, VSBuffer.fromString('two'));
+		assert.strictEqual((await service.stat(root)).size, 2);
+		await service.move(file, moved);
+		assert.strictEqual((await service.stat(root)).size, 1);
+		assert.strictEqual((await service.stat(target)).size, 1);
+		await service.del(moved);
+		assert.strictEqual((await service.stat(target)).size, 0);
+		await service.del(target);
+		assert.strictEqual((await service.stat(root)).size, 0);
+	});
+
 	test('createFolder', async () => {
 		let event: FileOperationEvent | undefined;
 		disposables.add(service.onDidRunOperation(e => event = e));

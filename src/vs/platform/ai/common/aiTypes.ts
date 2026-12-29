@@ -8,7 +8,12 @@
  *  All AI platform types in one place for consistent use across all modules.
  *--------------------------------------------------------------------------------------------*/
 
+import type { URI } from '../../../base/common/uri.js';
 import type { AIReasoningEffort } from './aiReasoning.js';
+import type { AgentRunArchive } from './agentRunResult.js';
+import type { TeamModelRoute } from './modelTeam.js';
+import type { ProjectModelRoute } from './projectModel.js';
+import type { StudioArtifactReceipt } from './studioArtifacts.js';
 
 /**
  * Supported LLM provider identifiers.
@@ -75,17 +80,69 @@ export interface ToolInputProperty {
 	required?: string[];
 }
 
-/**
- * Options for a streaming chat request.
- */
+/** Statistics for one final wire message. Byte counts measure UTF-8 content
+ * after JSON decoding, excluding JSON syntax, tool inputs and hidden reasoning. */
+export interface AIRequestTraceMessage {
+	readonly role: AIMessageRole;
+	readonly textParts: number;
+	readonly textBytes: number;
+	readonly imageParts: number;
+	/** Bytes of image_url.url or source.data, not decoded binary image size. */
+	readonly imageBytes: number;
+	readonly toolCalls: number;
+	readonly toolResults: number;
+}
+
+/** A local transport observation, never an acknowledgement of server-side processing.
+ * submitted means fetch returned a promise. response means headers arrived, even
+ * for non-2xx responses. Streaming completion is tracked separately by the caller. */
+export interface AIRequestTraceEvent {
+	readonly provider: AIProviderId | 'extension';
+	/** Registered non-secret service identity for extension transports only. */
+	readonly extensionKey?: string;
+	/** One-based within a streamChat call, including compatibility retries. */
+	readonly attempt: number;
+	readonly stage: 'beforeSendFailed' | 'submitted' | 'response' | 'transportFailed';
+	/** Ordered wire messages. Anthropic's separate system blocks form one leading system row. */
+	readonly messages: readonly AIRequestTraceMessage[];
+	/** Number of tool definitions, excluding names and schemas. */
+	readonly toolCount: number;
+	/** Present only at the response stage. */
+	readonly status?: number;
+	/** Set only when a failure coincided with cancellation. */
+	readonly cancelled?: boolean;
+}
+
+/** Bound to an exact entry in the user's saved provider configuration. */
+export interface ModelWindow {
+	readonly modelId: string;
+	readonly apiType: string;
+	readonly endpoint: string;
+	readonly contextWindowTokens: number;
+}
+
+/** Options for a streaming chat request. */
 export interface AIRequestOptions {
+	onRequestTrace?: (event: AIRequestTraceEvent) => void;
+	/** Synthetic configuration tests do not need the coding assistant's system prompt. */
+	connectionTest?: boolean;
+	/** Local comparison mode. One approved text request, no compatibility resubmission. */
+	singleTextComparison?: boolean;
 	model: string;
+	/** Host-issued override for this turn only. The model string alone cannot route requests. */
+	projectModel?: ProjectModelRoute;
+	/** Host-authorized team member with an independent endpoint and credential. */
+	teamModel?: TeamModelRoute;
+	/** Opaque host-only binding shared by a turn and its continuation requests. */
+	connection?: object;
 	maxTokens: number;
 	temperature: number;
 	thinking: boolean;
 	reasoningEffort?: AIReasoningEffort;
 	cacheSystemPrompt: boolean;
 	maxContextTokens: number;
+	/** Local accounting only. Omitted in archives created before window-source tracking. */
+	contextWindowSource?: 'manual' | 'model' | 'fallback';
 }
 
 /**
@@ -152,6 +209,8 @@ export interface AIModel {
  */
 export interface CodeSnippet {
 	filePath: string;
+	/** Provider-backed hits carry their original URI. filePath is a display label only. */
+	resource?: URI;
 	startLine: number;
 	endLine: number;
 	content: string;
@@ -195,6 +254,8 @@ export interface ConversationTurn {
 
 /** Complete session data for persistence. */
 export interface AgentSession {
+	/** Optional versioned references into this run's steps and conversation. */
+	runArchive?: AgentRunArchive;
 	/** Native workbench chat URI; older standalone runs have no chat association. */
 	chatSessionId?: string;
 	/** ISO timestamp when the session was created */
@@ -223,12 +284,20 @@ export interface AgentSession {
 	};
 }
 
-export interface AgentStep {
+export interface AgentStep extends StudioArtifactReceipt {
 	stepNumber: number;
+	/** Labels runtime text without inferring its role from the body. */
+	messageKind?: 'instruction' | 'preamble' | 'answer';
 	type: 'thought' | 'tool_use' | 'tool_result' | 'error' | 'plan';
 	content: string;
+	/** Trusted runtime status. Never derive this from model text or command output. */
+	code?: 'studio.modelConnection' | 'studio.commandNotRun';
+	/** Internal backoff progress is not model output or an executed action. */
+	isRetry?: boolean;
 	toolName?: string;
 	toolCallId?: string;
+	/** The exact tool_use step within the run, even when a provider reuses call IDs. */
+	toolUseStep?: number;
 	isError?: boolean;
 	outcome?: 'success' | 'error' | 'denied' | 'cancelled';
 	toolInput?: Record<string, unknown>;
@@ -247,6 +316,7 @@ export enum BuiltInToolName {
 	ReadFile = 'read_file',
 	WriteFile = 'write_file',
 	EditFile = 'edit_file',
+	DeleteFile = 'delete_file',
 	SearchContent = 'search_content',
 	SearchFiles = 'search_files',
 	RunCommand = 'run_command',
@@ -273,7 +343,23 @@ export interface ChunkedCode {
 /**
  * Statistics about the code index.
  */
+export interface IndexSourceStats {
+	readonly root: URI;
+	readonly state: 'indexing' | 'ready' | 'offline' | 'unsupported' | 'differentHost' | 'cancelled';
+	readonly readOnly: boolean;
+	readonly receivedChanges: boolean;
+	readonly lastIndexedAt: number;
+	readonly totalFiles: number;
+	readonly memoryBytes: number;
+	readonly memoryLimitBytes: number;
+	readonly limited: boolean;
+	readonly memoryLimited: boolean;
+}
+
 export interface IndexStats {
+	/** Only these languages are currently falling back to keyword search. */
+	readonly unavailableLanguages?: readonly string[];
+	readonly sources?: readonly IndexSourceStats[];
 	totalFiles: number;
 	totalChunks: number;
 	lastIndexedAt: number;
@@ -294,16 +380,40 @@ export interface IndexStats {
 export type DiffEditStatus = 'applied' | 'accepted' | 'rejected';
 
 /**
- * A single diff hunk describing one code change.
+ * A cell identity and its presentation at the time of the proposal.
  */
+export interface NotebookCellChange {
+	readonly operation: 'insert' | 'update' | 'delete';
+	readonly cellId: string;
+	readonly persistentId?: string;
+	/** Zero-based position for display only. */
+	readonly index: number;
+	readonly cellKind: 'markdown' | 'code';
+	readonly language: string;
+	readonly version: number;
+}
+
 export interface DiffHunk {
 	id: string;
 	filePath: string;
+	notebook?: NotebookCellChange;
+	/** The component that actually applied this change, independent of model arguments. */
+	origin?: 'tool' | 'delegate' | 'command';
+	/** Verified workspace folder and path, independent of the active editor. */
+	workspaceRoot?: string;
+	relativePath?: string;
+	/** An editor-only change remains in memory and is never written to the workspace review archive. */
+	editorModel?: string;
+	/** An explicitly approved external edit. Window-local, never a workspace root or persisted grant. */
+	external?: true;
+	fileIdentity?: string;
+	/** Parent and exact missing filename observed immediately after removal. */
+	restoreParent?: string;
 	originalStartLine: number;
 	originalEndLine: number;
 	modifiedStartLine: number;
 	modifiedStartColumn?: number;
-	kind?: 'edit' | 'write' | 'create';
+	kind?: 'edit' | 'write' | 'create' | 'delete';
 	/** Neighbouring text bounds the recorded edit when later changes shift the file. */
 	beforeAnchor?: string;
 	afterAnchor?: string;
@@ -333,6 +443,8 @@ export type SubAgentType = 'general-purpose' | 'Explore' | 'Plan' | 'verificatio
  * Configuration for spawning a sub-agent.
  */
 export interface SubAgentConfig {
+	/** Unique per execution. Assigned by the parent, never by the model. */
+	readonly delegationId?: string;
 	subagent_type: SubAgentType;
 	description: string;
 	prompt?: string;
@@ -351,6 +463,14 @@ export interface SubAgentResult {
 	status: 'completed' | 'error' | 'aborted';
 	text: string;
 	error?: string;
+	/** Host-only eligibility for a user-initiated retry after a failed model request. */
+	readonly teamRetryable?: true;
+	/** Host-generated status only. Never include the tool arguments or model response. */
+	readonly teamToolFailure?: string;
+	/** Only set for an unresolved command that the host did not dispatch. */
+	readonly teamCommandNotRun?: 'test' | 'command';
+	/** A verification report had no independently observed check behind it. */
+	readonly teamVerificationUnconfirmed?: true;
 	toolCalls: number;
 	usage?: { inputTokens: number; outputTokens: number };
 }
@@ -359,6 +479,10 @@ export interface SubAgentResult {
  * Input for the AskUserQuestion tool.
  */
 export interface AskUserQuestionInput {
+	/** Host-generated file or repository picker. Never copied from a tool argument. */
+	workspaceTarget?: true | 'worktree';
+	/** Set by the host's effective policy only. Do not accept from model payloads. */
+	toolConfirmation?: { name: string; detail: string; redirect?: { readonly original: string; readonly changedBy: readonly string[] } };
 	question: string;
 	header?: string;
 	options: { label: string; description: string }[];

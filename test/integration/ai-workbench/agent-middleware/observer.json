@@ -1,0 +1,24 @@
+{
+	"name": "studio-observer",
+	"publisher": "fixture",
+	"displayName": "Studio observer fixture",
+	"version": "1.0.0",
+	"engines": {
+		"vscode": "^1.100.0"
+	},
+	"main": "./middleware.js",
+	"enabledApiProposals": [
+		"aiAgentMiddleware"
+	],
+	"activationEvents": [
+		"onStartupFinished"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false
+		}
+	},
+	"studioExample": {
+		"mode": "observe"
+	}
+}

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { renderAsPlaintext } from '../../../../../base/browser/markdownRenderer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { revive } from '../../../../../base/common/marshalling.js';
@@ -12,14 +13,60 @@ import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, MenuId } from '../../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { ACTIVE_GROUP } from '../../../../services/editor/common/editorService.js';
 import { ChatContextKeyExprs, ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatService, ResponseModelState } from '../../common/chatService/chatService.js';
-import type { ISerializableChatData } from '../../common/model/chatModel.js';
+import type { IChatModel, ISerializableChatData } from '../../common/model/chatModel.js';
+import { createStudioBranch, isStudioConversation, readStudioBranches, studioBranchStorageKey, studioForkTurns } from '../../common/model/studioSessionBranches.js';
 import { isChatTreeItem, isRequestVM, isResponseVM } from '../../common/model/chatViewModel.js';
 import { IChatSessionRequestHistoryItem, IChatSessionsService } from '../../common/chatSessionsService.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { CHAT_CATEGORY } from './chatActions.js';
 import { ChatTreeItem, ChatViewPaneTarget, IChatWidgetService } from '../chat.js';
+
+const creatingStudioBranches = new WeakSet<IChatModel>();
+
+/** Fork a local Studio conversation, never an editor snapshot or worktree.
+ * The current workspace still determines the tool roots on both sides. */
+export async function openStudioBranch(accessor: ServicesAccessor, source: IChatModel, requestId: string, deferOpen = false): Promise<void> {
+	if (creatingStudioBranches.has(source)) { return; }
+	const chat = accessor.get(IChatService);
+	const widgets = accessor.get(IChatWidgetService);
+	const storage = accessor.get(IStorageService);
+	const notifications = accessor.get(INotificationService);
+	creatingStudioBranches.add(source);
+	try {
+		const sessions = await chat.getLocalSessionHistory();
+		const available = new Set(sessions.map(item => item.sessionResource.toString()));
+		const links = readStudioBranches(storage.get(studioBranchStorageKey, StorageScope.WORKSPACE));
+		const parent = source.sessionResource.toString();
+		if (chat.getSession(source.sessionResource) !== source || !available.has(parent) || !isStudioConversation(source, links)) {
+			notifications.info(localize('studio.branch.missing', '来源会话已不可用。'));
+			return;
+		}
+		const turns = studioForkTurns(source);
+		const point = turns.find(turn => turn.id === requestId);
+		if (!point) {
+			notifications.info(localize('studio.branch.changed', '分叉点已变化，请重新选择已完成的轮次。'));
+			return;
+		}
+		const retained = [...links.values()].filter(link => available.has(link.child));
+		const sibling = retained.filter(link => link.parent === parent).length + 1;
+		const title = localize('studio.branch.title', '分支 {0} · {1}', sibling, point.question.split(/\r?\n/, 1)[0].trim().slice(0, 72) || source.title);
+		const data = createStudioBranch(turns, point.id, title, renderAsPlaintext);
+		if (!data) { return; }
+		const ref = chat.loadSessionFromData(data, 'AIStudio#branch');
+		try {
+			const child = ref.object.sessionResource;
+			storage.store(studioBranchStorageKey, JSON.stringify([...retained, { child: child.toString(), parent, requestId, turn: point.turn }]), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			// Allow the silent /fork submission to finish before handing off focus.
+			if (deferOpen) { await new Promise<void>(resolve => setTimeout(resolve, 0)); }
+			await widgets.openSession(child, ACTIVE_GROUP, { pinned: true });
+		} finally { ref.dispose(); }
+	} finally { creatingStudioBranches.delete(source); }
+}
 
 export class ForkConversationAction extends Action2 {
 	constructor() {
@@ -70,6 +117,9 @@ export class ForkConversationAction extends Action2 {
 			const chatModel = chatService.getSession(sourceSessionResource);
 			if (!chatModel) {
 				return;
+			}
+			if (isStudioConversation(chatModel, readStudioBranches(accessor.get(IStorageService).get(studioBranchStorageKey, StorageScope.WORKSPACE)))) {
+				return instantiationService.invokeFunction(openStudioBranch, chatModel, studioForkTurns(chatModel).at(-1)?.id ?? '', true);
 			}
 
 			const serializedData = chatModel.toJSON();
@@ -169,6 +219,13 @@ export class ForkConversationAction extends Action2 {
 		const chatModel = chatService.getSession(sessionResource);
 		if (!chatModel) {
 			return;
+		}
+		if (isStudioConversation(chatModel, readStudioBranches(accessor.get(IStorageService).get(studioBranchStorageKey, StorageScope.WORKSPACE)))) {
+			// A question's checkpoint is before that question. A response includes it.
+			const index = chatModel.getRequests().findIndex(request => request.id === targetRequestId);
+			if (index < 0) { return; }
+			const point = studioForkTurns(chatModel).findLast(turn => turn.turn <= index + (isResponseVM(item) ? 1 : 0));
+			return instantiationService.invokeFunction(openStudioBranch, chatModel, point?.id ?? '');
 		}
 
 		// Export the full session data and truncate to include only requests up to and including the target

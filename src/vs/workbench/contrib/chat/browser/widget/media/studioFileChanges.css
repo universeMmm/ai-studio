@@ -1,0 +1,215 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.monaco-workbench .studio-file-changes {
+	--files-ink: var(--studio-ink, var(--vscode-editor-foreground));
+	--files-bg: var(--studio-canvas, var(--vscode-editor-background));
+	--files-muted: var(--studio-secondary-on-tint, var(--vscode-descriptionForeground));
+	--files-tint: var(--studio-tint, var(--vscode-textLink-foreground));
+	--files-hover: color-mix(in srgb, var(--files-ink) 6%, transparent);
+	--files-surface: color-mix(in srgb, var(--files-ink) 4.5%, var(--files-bg));
+	container-type: inline-size;
+	width: 100%;
+	min-width: 0;
+	margin: 6px 0 8px;
+	border-radius: 14px;
+	background: var(--files-surface);
+	outline: 1px solid var(--vscode-contrastBorder, transparent);
+	outline-offset: -1px;
+	color: var(--files-ink);
+	font-size: 13px;
+	line-height: 18px;
+	text-align: start;
+}
+.monaco-workbench .studio-file-changes button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	margin: 0;
+	padding: 4px;
+	min-width: 0;
+	min-height: 28px;
+	border: none;
+	border-radius: 7px;
+	background: none;
+	cursor: pointer;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	white-space: nowrap;
+}
+.monaco-workbench .studio-file-changes button:disabled { cursor: default; }
+.monaco-workbench .studio-file-changes button:enabled:hover { background: var(--files-hover); }
+.monaco-workbench .studio-file-changes button:focus-visible {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: -2px;
+}
+.studio-file-changes .studio-files-heading {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	justify-content: end;
+	gap: 2px 8px;
+	padding: 6px 10px 0 12px;
+	color: var(--files-muted);
+	font-size: 12px;
+	font-weight: 500;
+	margin: 0;
+}
+.studio-file-changes .studio-files-heading:has([aria-expanded=false]) { padding-bottom: 6px; }
+.monaco-workbench .studio-file-changes .studio-files-toggle { margin-inline-end: auto; gap: 6px; }
+.studio-file-changes .studio-files-title { overflow: hidden; text-overflow: ellipsis; }
+.studio-file-changes .studio-files-total:not([hidden]) {
+	display: inline-flex;
+	gap: 7px;
+	margin-inline-start: 5px;
+	font-variant-numeric: tabular-nums;
+}
+.studio-file-changes .studio-files-heading > button:not(.studio-files-toggle) { flex-shrink: 0; }
+.studio-file-changes .studio-files-heading .codicon { font-size: 13px; }
+.studio-file-changes .studio-files-toggle[aria-expanded=true] .codicon { transform: rotate(90deg); }
+.monaco-workbench .studio-file-changes .studio-files-review { color: var(--files-tint); gap: 2px; }
+.monaco-workbench .studio-file-changes .studio-files-review .codicon { color: inherit; }
+.studio-file-changes .studio-files-body {
+	padding: 0 2px 4px;
+	border-radius: 0 0 14px 14px;
+	max-height: 352px;
+	overflow-y: auto;
+	scrollbar-width: thin;
+}
+.studio-file-changes .studio-files-notice:not([hidden]) {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 0 6px 6px 14px;
+	color: var(--files-muted);
+	font-size: 12px;
+	line-height: 17px;
+}
+.studio-file-changes .studio-files-notice > [role=status] {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.studio-file-changes .studio-files-notice > .codicon {
+	flex-shrink: 0;
+	font-size: 14px;
+}
+.monaco-workbench .studio-file-changes .studio-files-retry {
+	flex: none;
+	color: var(--files-tint);
+	font-weight: 500;
+	padding-inline: 8px;
+}
+.monaco-workbench .studio-file-changes .studio-files-dismiss { flex: 0 0 28px; }
+.studio-file-changes .studio-files-dismiss .codicon { font-size: 14px; }
+.studio-file-changes .studio-files-row {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 4px;
+	min-height: 54px;
+	padding: 0 6px 0 4px;
+}
+.studio-file-changes .studio-files-row + .studio-files-row::before {
+	content: '';
+	position: absolute;
+	top: 0;
+	inset-inline: 53px 14px;
+	height: 1px;
+	background: var(--studio-hairline, var(--vscode-contrastBorder));
+}
+.monaco-workbench .studio-file-changes .studio-files-file {
+	flex: 1 1 auto;
+	justify-content: start;
+	gap: 12px;
+	padding: 6px 10px;
+	border-radius: 10px;
+}
+.monaco-workbench .studio-file-changes .studio-files-diff {
+	flex: 0 0 auto;
+	padding: 6px 8px;
+	gap: 8px;
+	color: var(--files-muted);
+	font-size: 12px;
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+}
+.studio-file-changes .studio-files-compare { margin-inline-start: 4px; }
+@container (min-width: 331px) {
+	/* Share the number columns across files without inserting zeroes or
+	 * placeholders for missing counts. Each row remains a pair of buttons. */
+	.studio-file-changes .studio-files-body:not([hidden]):has(.studio-files-row + .studio-files-row) {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) max-content max-content max-content;
+
+		.studio-files-row {
+			display: grid;
+			grid-column: 1 / -1;
+			grid-template-columns: subgrid;
+			column-gap: 0;
+		}
+		.studio-files-diff {
+			display: grid;
+			grid-column: 2 / -1;
+			grid-template-columns: subgrid;
+			justify-items: end;
+		}
+		.studio-files-added { grid-column: 1; }
+		.studio-files-removed { grid-column: 2; }
+		.studio-files-compare, .studio-files-diff:enabled > span:only-child { grid-column: 3; }
+	}
+	.monaco-workbench .studio-file-changes .studio-files-diff:enabled {
+		padding-block: 5px;
+		gap: 7px;
+	}
+	.monaco-workbench .studio-file-changes .studio-files-diff:enabled:hover { background: none; }
+	.studio-file-changes .studio-files-diff:enabled > :is(.studio-files-compare, span:only-child) {
+		color: var(--files-ink);
+		padding: 4px 12px;
+		margin-inline-start: 7px;
+		border-radius: 16px;
+		background: color-mix(in srgb, var(--files-ink) 7%, var(--files-surface));
+	}
+	.studio-file-changes .studio-files-diff:is(:hover, :focus-visible):enabled > :is(.studio-files-compare, span:only-child) {
+		color: var(--files-tint);
+		background: color-mix(in srgb, var(--files-tint) 12%, var(--files-surface));
+	}
+}
+.studio-file-changes .studio-files-added { color: var(--vscode-chat-linesAddedForeground, var(--files-ink)); }
+.studio-file-changes .studio-files-removed { color: var(--vscode-chat-linesRemovedForeground, var(--files-ink)); }
+.studio-file-changes.studio-files-historical :is(.studio-files-added, .studio-files-removed) { color: var(--files-muted); }
+@container (max-width: 330px) {
+	.monaco-workbench .studio-file-changes .studio-files-heading { gap: 2px; padding-inline: 6px; }
+	.monaco-workbench .studio-file-changes .studio-files-file { gap: 8px; padding-inline: 6px; }
+	.monaco-workbench .studio-file-changes .studio-files-diff {
+		display: grid;
+		grid-template-columns: max-content;
+		justify-items: end;
+		gap: 2px 4px;
+		padding-inline: 6px;
+		min-width: 40px;
+	}
+	.monaco-workbench .studio-file-changes .studio-files-diff:has(.studio-files-added + .studio-files-removed) {
+		grid-template-columns: max-content max-content;
+	}
+	.studio-file-changes .studio-files-compare {
+		grid-column: 1 / -1;
+		margin-inline-start: 0;
+		line-height: 16px;
+		color: var(--files-tint);
+	}
+	.studio-file-changes .studio-files-row + .studio-files-row::before { inset-inline-start: 45px; }
+}
+@container (max-width: 260px) {
+	.monaco-workbench .studio-file-changes .studio-files-heading:has(.studio-files-all) .studio-files-toggle { flex-basis: 100%; justify-content: start; }
+	.studio-file-changes .studio-files-row { flex-wrap: wrap; gap: 0; padding-inline: 2px; }
+	.monaco-workbench .studio-file-changes .studio-files-file { flex-basis: 120px; }
+	.monaco-workbench .studio-file-changes .studio-files-diff { margin-inline-start: auto; }
+	.studio-file-changes .studio-files-icon { display: none; }
+	.studio-file-changes .studio-files-row + .studio-files-row::before { inset-inline-start: 10px; }
+}

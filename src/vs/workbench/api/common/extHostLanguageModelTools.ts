@@ -5,17 +5,19 @@
 
 import type * as vscode from 'vscode';
 import { raceCancellation } from '../../../base/common/async.js';
-import { CancellationToken } from '../../../base/common/cancellation.js';
-import { CancellationError } from '../../../base/common/errors.js';
+import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { CancellationError, onUnexpectedExternalError } from '../../../base/common/errors.js';
 import { IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { revive } from '../../../base/common/marshalling.js';
 import { generateUuid } from '../../../base/common/uuid.js';
+import { isToolProviderId, parseToolProviderDefinition } from '../../../platform/ai/common/toolProvider.js';
 import { IExtensionDescription } from '../../../platform/extensions/common/extensions.js';
 import { IPreparedToolInvocation, IStreamedToolInvocation, isToolInvocationContext, IToolInvocation, IToolInvocationContext, IToolInvocationPreparationContext, IToolInvocationStreamContext, IToolResult, ToolInvocationPresentation } from '../../contrib/chat/common/tools/languageModelToolsService.js';
 import { computeCombinationKey } from '../../contrib/chat/common/tools/languageModelToolsConfirmationService.js';
 import { ExtensionEditToolId, InternalEditToolId } from '../../contrib/chat/common/tools/builtinTools/editFileTool.js';
 import { InternalFetchWebPageToolId } from '../../contrib/chat/common/tools/builtinTools/tools.js';
 import { SearchExtensionsToolId } from '../../contrib/extensions/common/searchExtensionsTool.js';
+import type { ExtensionDescriptionRegistry } from '../../services/extensions/common/extensionDescriptionRegistry.js';
 import { checkProposedApiEnabled, isProposedApiEnabled } from '../../services/extensions/common/extensions.js';
 import { Dto, SerializableObjectWithBuffers } from '../../services/extensions/common/proxyIdentifier.js';
 import { ExtHostLanguageModelToolsShape, IMainContext, IToolDataDto, IToolDefinitionDto, MainContext, MainThreadLanguageModelToolsShape } from './extHost.protocol.js';
@@ -71,9 +73,11 @@ class Tool {
 	}
 }
 
+type ProviderRegistry = Pick<ExtensionDescriptionRegistry, 'onDidChange' | 'getExtensionDescription'>;
+
 export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape {
 	/** A map of tools that were registered in this EH */
-	private readonly _registeredTools = new Map<string, { extension: IExtensionDescription; tool: vscode.LanguageModelTool<Object> }>();
+	private readonly _registeredTools = new Map<string, { extension: IExtensionDescription; tool: vscode.LanguageModelTool<Object>; registrationId: string; providerLifetime?: CancellationTokenSource }>();
 	private readonly _proxy: MainThreadLanguageModelToolsShape;
 	private readonly _tokenCountFuncs = new Map</* call ID */string, (text: string, token?: vscode.CancellationToken) => Thenable<number>>();
 
@@ -178,10 +182,29 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 			});
 	}
 
-	async $invokeTool(dto: Dto<IToolInvocation>, token: CancellationToken): Promise<Dto<IToolResult> | SerializableObjectWithBuffers<Dto<IToolResult>>> {
-		const item = this._registeredTools.get(dto.toolId);
-		if (!item) {
-			throw new Error(`Unknown tool ${dto.toolId}`);
+	private getRegistration(id: string, registrationId: string, token: CancellationToken) {
+		const item = this._registeredTools.get(id);
+		if (!item || item.registrationId !== registrationId || token.isCancellationRequested) { throw new CancellationError(); }
+		return item;
+	}
+
+	async $invokeTool(dto: Dto<IToolInvocation>, registrationId: string, token: CancellationToken): Promise<Dto<IToolResult> | SerializableObjectWithBuffers<Dto<IToolResult>>> {
+		const item = this.getRegistration(dto.toolId, registrationId, token);
+
+		// A provider only receives the approved input, even if its extension has
+		// additional chat proposals. Unloading cancels running calls immediately.
+		if (item.providerLifetime) {
+			const call = new CancellationTokenSource(token);
+			const removal = item.providerLifetime.token.onCancellationRequested(() => call.cancel());
+			try {
+				const result = await raceCancellation(Promise.resolve(item.tool.invoke({ input: dto.parameters, toolInvocationToken: undefined }, call.token)), call.token);
+				this.getRegistration(dto.toolId, registrationId, call.token);
+				if (!result) { throw new CancellationError(); }
+				return typeConvert.LanguageModelToolResult.from(result, item.extension);
+			} finally {
+				removal.dispose();
+				call.dispose();
+			}
 		}
 
 		const options: vscode.LanguageModelToolInvocationOptions<Object> = {
@@ -200,6 +223,7 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 
 		if (isProposedApiEnabled(item.extension, 'chatParticipantAdditions') && dto.modelId) {
 			options.model = await this.getModel(dto.modelId, item.extension);
+			this.getRegistration(dto.toolId, registrationId, token);
 		}
 		if (isProposedApiEnabled(item.extension, 'chatParticipantAdditions') && dto.chatStreamToolCallId) {
 			options.chatStreamToolCallId = dto.chatStreamToolCallId;
@@ -255,11 +279,8 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 		return model;
 	}
 
-	async $handleToolStream(toolId: string, context: IToolInvocationStreamContext, token: CancellationToken): Promise<IStreamedToolInvocation | undefined> {
-		const item = this._registeredTools.get(toolId);
-		if (!item) {
-			throw new Error(`Unknown tool ${toolId}`);
-		}
+	async $handleToolStream(toolId: string, registrationId: string, context: IToolInvocationStreamContext, token: CancellationToken): Promise<IStreamedToolInvocation | undefined> {
+		const item = this.getRegistration(toolId, registrationId, token);
 
 		// Only call handleToolStream if it's defined on the tool
 		if (!item.tool.handleToolStream) {
@@ -286,11 +307,8 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 		};
 	}
 
-	async $prepareToolInvocation(toolId: string, context: IToolInvocationPreparationContext, token: CancellationToken): Promise<IPreparedToolInvocation | undefined> {
-		const item = this._registeredTools.get(toolId);
-		if (!item) {
-			throw new Error(`Unknown tool ${toolId}`);
-		}
+	async $prepareToolInvocation(toolId: string, registrationId: string, context: IToolInvocationPreparationContext, token: CancellationToken): Promise<IPreparedToolInvocation | undefined> {
+		const item = this.getRegistration(toolId, registrationId, token);
 
 		const options: vscode.LanguageModelToolInvocationPrepareOptions<any> = {
 			input: context.parameters,
@@ -305,6 +323,7 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 		}
 		if (item.tool.prepareInvocation) {
 			const result = await item.tool.prepareInvocation(options, token);
+			this.getRegistration(toolId, registrationId, token);
 			if (!result) {
 				return undefined;
 			}
@@ -340,14 +359,69 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 		return undefined;
 	}
 
-	registerTool(extension: IExtensionDescription, id: string, tool: vscode.LanguageModelTool<any>): IDisposable {
-		this._registeredTools.set(id, { extension, tool });
-		this._proxy.$registerTool(id, typeof tool.handleToolStream === 'function');
-
-		return toDisposable(() => {
+	private register(extension: IExtensionDescription, id: string, tool: vscode.LanguageModelTool<Object>, publish: (registrationId: string) => void, registry?: ProviderRegistry): IDisposable {
+		if (!registry && isToolProviderId(id)) { throw new Error(`Tool "${id}" is reserved for ai.registerToolProvider.`); }
+		const owner = extension.identifier.value;
+		if (registry && registry.getExtensionDescription(owner) !== extension) { throw new Error('Tool provider extension is no longer active.'); }
+		if (this._registeredTools.has(id)) { throw new Error(`Tool "${id}" is already registered.`); }
+		const registrationId = generateUuid();
+		const item = { extension, tool, registrationId, providerLifetime: registry ? new CancellationTokenSource() : undefined };
+		this._registeredTools.set(id, item);
+		const close = (notify: boolean) => {
+			if (this._registeredTools.get(id) !== item) { return; }
 			this._registeredTools.delete(id);
-			this._proxy.$unregisterTool(id);
+			ownerListener?.dispose();
+			try {
+				if (notify) { this._proxy.$unregisterTool(registrationId); }
+			} finally {
+				item.providerLifetime?.dispose(true);
+			}
+		};
+		const ownerListener = registry?.onDidChange(() => {
+			if (registry.getExtensionDescription(owner) !== extension) { close(true); }
 		});
+		// A registration can also be rejected by the main thread, e.g. if
+		// another extension host already owns the contributed name.
+		try {
+			Promise.resolve(publish(registrationId)).catch(error => {
+				close(false);
+				onUnexpectedExternalError(error);
+			});
+		} catch (error) {
+			close(false);
+			throw error;
+		}
+		return toDisposable(() => close(true));
+	}
+
+	registerToolProvider<T extends object>(extension: IExtensionDescription, definition: vscode.AIToolProviderDefinition, provider: vscode.AIToolProvider<T>, registry: ProviderRegistry): IDisposable {
+		// The legacy proposal check accepts any list, including a list that
+		// the workbench emptied. Studio requires this exact enabled proposal.
+		if (!extension.enabledApiProposals?.includes('aiToolProvider')) {
+			throw new Error(`Extension '${extension.identifier.value}' requires the aiToolProvider proposal.`);
+		}
+		const { id, name, description, inputSchema, capabilities, timeoutMs } = parseToolProviderDefinition(extension.identifier.value, definition);
+		if (typeof provider?.invoke !== 'function' || Reflect.has(provider, 'prepareInvocation') || Reflect.has(provider, 'handleToolStream')) {
+			throw new Error('AI Studio tool providers support only the invoke handler.');
+		}
+		// Capture the handler so later changes to the provider object cannot add hooks.
+		const invoke = provider.invoke.bind(provider);
+		const dto: IToolDefinitionDto = {
+			id, displayName: name + ' · ' + extension.identifier.value, toolReferenceName: name, modelDescription: description, inputSchema,
+			source: { type: 'extension', label: extension.identifier.value, extensionId: extension.identifier },
+			studioProvider: { name, capabilities, timeoutMs },
+		};
+		return this.register(extension, id, {
+			invoke: (options, token) => invoke({ input: options.input as T, toolInvocationToken: undefined }, token),
+		}, registrationId => this._proxy.$registerToolWithDefinition(extension.identifier, dto, registrationId, false), registry);
+	}
+
+	registerTool(extension: IExtensionDescription, id: string, tool: vscode.LanguageModelTool<any>): IDisposable {
+		if (!extension.contributes?.languageModelTools?.some(contribution => contribution.name === id)) {
+			throw new Error(`Tool "${id}" was not contributed by ${extension.identifier.value}.`);
+		}
+		return this.register(extension, id, tool, registrationId =>
+			this._proxy.$registerTool(extension.identifier, id, registrationId, typeof tool.handleToolStream === 'function'));
 	}
 
 	registerToolDefinition(extension: IExtensionDescription, definition: vscode.LanguageModelToolDefinition, tool: vscode.LanguageModelTool<any>): IDisposable {
@@ -373,12 +447,7 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 			toolSet: definition.toolSet,
 		};
 
-		this._registeredTools.set(id, { extension, tool });
-		this._proxy.$registerToolWithDefinition(extension.identifier, dto, typeof tool.handleToolStream === 'function');
-
-		return toDisposable(() => {
-			this._registeredTools.delete(id);
-			this._proxy.$unregisterTool(id);
-		});
+		return this.register(extension, id, tool, registrationId =>
+			this._proxy.$registerToolWithDefinition(extension.identifier, dto, registrationId, typeof tool.handleToolStream === 'function'));
 	}
 }

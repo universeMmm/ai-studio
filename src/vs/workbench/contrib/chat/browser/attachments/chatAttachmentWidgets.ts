@@ -73,6 +73,7 @@ import { getCleanPromptName } from '../../common/promptSyntax/config/promptFileL
 import { IChatContextService } from '../contextContrib/chatContextService.js';
 import { IChatImageCarouselService } from '../chatImageCarouselService.js';
 import { renderStudioAttachmentCard } from './studioAttachmentCard.js';
+import { excerptDisplayRange, sessionWorkspaceName } from '../../common/attachments/studioSessionExcerpt.js';
 
 const commonHoverOptions: Partial<IHoverOptions> = {
 	style: HoverStyle.Pointer,
@@ -169,6 +170,10 @@ abstract class AbstractChatAttachmentWidget extends Disposable {
 		});
 		clearButton.element.tabIndex = -1;
 		clearButton.icon = Codicon.close;
+		if (this.attachment.kind === 'sessionReference' && (this.attachment.excerpt || this.attachment.whole)) {
+			const title = [sessionWorkspaceName(this.attachment), this.attachment.name].filter(Boolean).join(' · ');
+			clearButton.element.setAttribute('aria-label', localize('studio.excerpt.remove', '移除{0}', title));
+		}
 		this._register(clearButton);
 		this._register(event.Event.once(clearButton.onDidClick)((e) => {
 			// Removing an attachment must not also invoke its open-resource handler.
@@ -691,7 +696,27 @@ export class DefaultChatAttachmentWidget extends AbstractChatAttachmentWidget {
 	) {
 		super(attachment, options, container, contextResourceLabels, currentLanguageModel, commandService, openerService, configurationService);
 
-		const attachmentLabel = attachment.fullName ?? attachment.name;
+		let attachmentLabel = attachment.fullName ?? attachment.name;
+		let accessibleLabel = attachment.name;
+		// Sent messages can be rendered before the list row is mounted.
+		// Scope the style via CSS and recognize only Studio's explicit pointers.
+		if (attachment.kind === 'sessionReference' && (attachment.excerpt || attachment.whole)) {
+			if (attachment.excerpt) { attachmentLabel = excerptDisplayRange(attachment.name, true) ?? attachmentLabel; }
+			const workspace = sessionWorkspaceName(attachment);
+			if (workspace) {
+				attachmentLabel = workspace + ' · ' + attachmentLabel;
+				accessibleLabel = workspace + ' · ' + accessibleLabel;
+				// A peer reference is a read-only source, never an editor resource.
+				resource = undefined;
+				this.element.role = 'group';
+				if (!options.supportsDeletion) { this.element.tabIndex = -1; }
+				accessibleLabel += options.supportsDeletion
+					? localize('studio.peer.draft', '，在“本轮资料”中管理')
+					: localize('studio.peer.sent', '，在“本轮输入”中查看');
+			}
+			this.element.classList.add('studio-session-chip');
+			this.element.title = accessibleLabel;
+		}
 
 		// Derive icon classes from resourceUri for file/folder icons
 		if (isStringVariableEntry(attachment) && attachment.icon && (ThemeIcon.isFile(attachment.icon) || ThemeIcon.isFolder(attachment.icon)) && attachment.resourceUri) {
@@ -702,7 +727,7 @@ export class DefaultChatAttachmentWidget extends AbstractChatAttachmentWidget {
 			const withIcon = attachment.icon?.id ? `$(${attachment.icon.id})\u00A0${attachmentLabel}` : attachmentLabel;
 			this.label.setLabel(withIcon, correspondingContentReference?.options?.status?.description);
 		}
-		this.element.ariaLabel = this.appendDeletionHint(localize('chat.attachment', "Attached context, {0}", attachment.name));
+		this.element.ariaLabel = this.appendDeletionHint(localize('chat.attachment', "Attached context, {0}", accessibleLabel));
 
 		if (attachment.kind === 'diagnostic') {
 			if (attachment.filterUri) {
@@ -793,10 +818,10 @@ export class PromptFileAttachmentWidget extends AbstractChatAttachmentWidget {
 		const fileDirname = dirname(resource.path);
 		const friendlyName = `${fileBasename} ${fileDirname}`;
 		const isPrompt = attachment.id.startsWith(PromptFileVariableKind.PromptFile);
-		const ariaLabel = isPrompt
+		const ariaLabel = attachment.studioSkill ? localize('studio.skill.attachment', "本轮技能，{0}", attachment.originLabel ?? friendlyName) : isPrompt
 			? localize('chat.promptAttachment', "Prompt file, {0}", friendlyName)
 			: localize('chat.instructionsAttachment', "Instructions attachment, {0}", friendlyName);
-		const typeLabel = isPrompt
+		const typeLabel = attachment.studioSkill ? localize('studio.skill.label', "技能") : isPrompt
 			? localize('prompt', "Prompt")
 			: localize('instructions', "Instructions");
 

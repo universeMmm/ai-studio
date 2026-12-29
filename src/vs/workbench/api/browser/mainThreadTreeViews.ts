@@ -311,6 +311,11 @@ class TreeViewDataProvider implements ITreeViewDataProvider {
 					// It can happen that a tree view is disposed right as `getChildren` is called. This results in an error because the data provider gets removed.
 					// The tree will shortly get cleaned up in this case. We just need to handle the error here.
 					if (!NoTreeViewError.is(err)) {
+						if (!treeItems) {
+							// The view owns recovery for failed root loads. An empty result
+							// would incorrectly show the extension's welcome content.
+							throw err;
+						}
 						this.notificationService.error(err);
 					}
 					return [];

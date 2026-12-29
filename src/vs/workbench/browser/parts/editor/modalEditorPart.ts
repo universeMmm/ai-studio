@@ -198,7 +198,7 @@ export class ModalEditorPart {
 		disposables.add(toDisposable(() => resizableElement.dispose()));
 		resizableElement.domNode.classList.add('modal-editor-resizable');
 		const effectiveMinWidth = MODAL_MIN_WIDTH + (options?.sidebar ? MODAL_SIDEBAR_MIN_WIDTH : 0);
-		resizableElement.minSize = new Dimension(effectiveMinWidth, MODAL_MIN_HEIGHT);
+
 		modalElement.appendChild(resizableElement.domNode);
 
 		const shadowElement = resizableElement.domNode.appendChild($('.modal-editor-shadow'));
@@ -423,16 +423,18 @@ export class ModalEditorPart {
 			const { width: modalWidth, height: modalHeight } = resizableElement.size;
 			const { top: topPx, left: leftPx } = resizableElement.domNode.style;
 			const sidebarWidth = sidebarResult?.getWidth() ?? 0;
+			const headerHeight = headerElement.offsetHeight || MODAL_HEADER_HEIGHT;
+			const contentHeight = Math.max(0, modalHeight - MODAL_BORDER_SIZE - headerHeight);
 
 			editorPart.layout(
 				Math.max(0, modalWidth - MODAL_BORDER_SIZE - sidebarWidth),
-				modalHeight - MODAL_BORDER_SIZE - MODAL_HEADER_HEIGHT,
-				parseFloat(topPx) + MODAL_BORDER_WIDTH + MODAL_HEADER_HEIGHT,
+				contentHeight,
+				parseFloat(topPx) + MODAL_BORDER_WIDTH + headerHeight,
 				parseFloat(leftPx) + MODAL_BORDER_WIDTH + sidebarWidth,
 			);
 
 			if (sizeChanged) {
-				sidebarResult?.layout(modalHeight - MODAL_BORDER_SIZE - MODAL_HEADER_HEIGHT);
+				sidebarResult?.layout(contentHeight);
 			}
 		};
 
@@ -666,7 +668,13 @@ export class ModalEditorPart {
 				height = defaultSize.height;
 			}
 
-			height = Math.min(height, availableHeight); // Ensure the modal never exceeds available height (below the title bar)
+			// A zoomed window can be smaller than the usual minimum. Constrain
+			// both the resize handles and the dimensions used for positioning.
+			const minWidth = Math.min(effectiveMinWidth, Math.max(0, containerDimension.width - MODAL_MAXIMIZED_PADDING));
+			const minHeight = Math.min(MODAL_MIN_HEIGHT, Math.max(0, availableHeight - MODAL_MAXIMIZED_PADDING));
+			resizableElement.minSize = new Dimension(minWidth, minHeight);
+			width = Math.max(minWidth, Math.min(width, containerDimension.width));
+			height = Math.max(minHeight, Math.min(height, availableHeight));
 
 			// On first layout, clamp sidebar width if it would leave the editor too narrow
 			if (isFirstLayout) {

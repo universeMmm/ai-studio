@@ -15,6 +15,20 @@ import type { Task, TaskStatus } from './aiTypes.js';
 
 export const ITaskManager = createDecorator<ITaskManager>('taskManager');
 
+/** Stored with task snapshots. A retry must match the command and working directory. */
+export function taskCommandBlock(task: Task): { message: string; fingerprint: string } | undefined {
+	const value = task.metadata?.commandNotRun as { message?: unknown; fingerprint?: unknown } | undefined;
+	if (value && typeof value === 'object' && typeof value.message === 'string' && typeof value.fingerprint === 'string') {
+		return { message: value.message, fingerprint: value.fingerprint };
+	}
+	return undefined;
+}
+
+export function hasPendingDependencies(task: Task, tasks: readonly Task[]): boolean {
+	return task.blockedBy.some(id => !tasks.some(other => other.id === id && other.status === 'completed'))
+		|| tasks.some(other => other.status !== 'completed' && other.status !== 'deleted' && other.blocks.includes(task.id));
+}
+
 export interface ITaskManager {
 	readonly _serviceBrand: undefined;
 	readonly tasks: readonly Task[];
@@ -88,6 +102,11 @@ export class TaskManager implements ITaskManager {
 		if (!task) { return null; }
 		if (patch.status) {
 			if (task.status === 'deleted') { return null; }
+			const block = taskCommandBlock(task);
+			if (patch.status === 'completed' && block) { throw new Error(block.message); }
+			if ((patch.status === 'in_progress' || patch.status === 'completed') && hasPendingDependencies(task, this._tasks)) {
+				throw new Error('This task is waiting for its dependencies.');
+			}
 			task.status = patch.status;
 		}
 		if (patch.owner !== undefined) { task.owner = patch.owner; }
@@ -137,14 +156,7 @@ export class TaskManager implements ITaskManager {
 	}
 
 	getAvailable(): Task[] {
-		return this._tasks.filter(t => {
-			if (t.status !== 'pending') { return false; }
-			if (!t.blockedBy.length) { return true; }
-			return t.blockedBy.every(id => {
-				const blocker = this._tasks.find(b => b.id === id);
-				return blocker && blocker.status === 'completed';
-			});
-		});
+		return this._tasks.filter(t => t.status === 'pending' && !taskCommandBlock(t) && !hasPendingDependencies(t, this._tasks));
 	}
 
 	clear(): void {

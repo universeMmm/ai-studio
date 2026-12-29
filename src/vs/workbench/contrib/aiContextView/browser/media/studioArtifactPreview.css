@@ -1,0 +1,193 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.studio-inspector .studio-artifact-row {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	gap: 9px;
+	padding: 7px 6px;
+	border-radius: var(--studio-row-radius);
+	text-align: start;
+}
+.studio-inspector .studio-artifact-row:hover { background: var(--vscode-list-hoverBackground); }
+.studio-artifact-row > .codicon:first-child,
+.studio-artifact-preview header > .codicon {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 30px;
+	height: 34px;
+	border-radius: 7px;
+	color: var(--studio-selected-ink);
+	background: var(--studio-selected);
+}
+.studio-artifact-info { flex: 1; min-width: 0; }
+.studio-artifact-info :is(bdi, small) {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	line-height: 1.55;
+}
+.studio-artifact-row bdi { font-size: var(--studio-body-size); font-weight: 550; }
+.studio-artifact-count, .studio-artifact-info small {
+	color: var(--studio-secondary);
+	font-size: var(--studio-caption-size);
+	font-variant-numeric: tabular-nums;
+}
+.studio-artifact-row > .codicon:last-child { color: var(--studio-secondary); font-size: 12px; }
+.studio-inspector .studio-artifact-link { display: block; padding-block: 5px; color: var(--studio-tint); overflow-wrap: anywhere; text-align: start; }
+.studio-artifact-issue { margin-block: 6px; color: var(--vscode-editorWarning-foreground); overflow-wrap: anywhere; }
+@container (max-width: 250px) {
+	.studio-inspector .studio-artifact-row { padding-inline: 0; gap: 6px; }
+	.studio-artifact-row > .codicon:last-child { display: none; }
+}
+@container (max-width: 190px) {
+	.studio-artifact-row > .codicon:first-child { display: none; }
+}
+
+.studio-artifact-preview.studio-artifact-compact {
+	--artifact-width: 720px;
+	--artifact-height: 488px;
+}
+.monaco-workbench dialog.studio-artifact-preview {
+	--artifact-inset: clamp(14px, 3vw, 22px);
+	box-sizing: border-box;
+	margin: auto;
+	padding: 0;
+	width: min(var(--artifact-width, 900px), 100vw - 32px);
+	height: min(var(--artifact-height, 680px), 100dvh - 44px);
+	max-width: none;
+	max-height: none;
+	overflow: auto;
+	background: var(--studio-canvas);
+	color: var(--studio-ink);
+	border: 1px solid var(--studio-hairline);
+	border-radius: 16px;
+	box-shadow: 0 18px 64px var(--vscode-widget-shadow);
+	font: inherit;
+	font-size: var(--studio-body-size);
+}
+.monaco-workbench dialog.studio-artifact-preview[open] {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	grid-template-rows: auto auto minmax(140px, 1fr) auto auto auto;
+}
+.studio-artifact-preview::backdrop { background: rgb(0 0 0 / 32%); }
+.studio-artifact-preview :is(header, footer, .studio-artifact-toolbar, .studio-artifact-caption) {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.studio-artifact-preview [hidden] { display: none; }
+.studio-artifact-preview header { padding: 18px var(--artifact-inset) 12px; gap: 12px; flex-wrap: nowrap; }
+.studio-artifact-preview header > .codicon { width: 36px; height: 40px; font-size: 20px; border-radius: 9px; }
+.studio-artifact-preview h2 { font-size: 16px; font-weight: 600; margin: 0; }
+.studio-artifact-preview :is(button, select) {
+	box-sizing: border-box;
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	color: inherit;
+	background: transparent;
+	border-radius: var(--studio-row-radius);
+	min-height: var(--studio-control-size);
+	padding: 4px 12px;
+	font: inherit;
+	cursor: pointer;
+}
+.studio-artifact-preview :is(button, select):focus-visible,
+.studio-artifact-content:focus-visible { outline: 2px solid var(--studio-focus); outline-offset: 2px; }
+.studio-artifact-content:focus-visible { outline-offset: -2px; }
+.studio-artifact-preview :is(select, .studio-artifact-open) {
+	border-color: var(--studio-hairline);
+	max-width: 100%;
+}
+.studio-artifact-picker { display: inline-flex; position: relative; align-items: center; min-width: 0; max-width: 100%; }
+.studio-artifact-picker:has(select[hidden]) { display: none; }
+.studio-artifact-preview .studio-artifact-picker select { appearance: none; padding-inline-end: 30px; }
+.studio-artifact-picker > .codicon {
+	position: absolute;
+	inset-inline-end: 9px;
+	pointer-events: none;
+	font-size: 13px;
+	color: var(--studio-secondary);
+}
+.studio-artifact-preview select option { background: var(--studio-canvas); color: var(--studio-ink); }
+.studio-artifact-preview :is(button, select):hover:enabled { background: var(--vscode-toolbar-hoverBackground); }
+.studio-artifact-preview .studio-artifact-close { display: grid; place-items: center; width: 32px; padding: 0; color: var(--studio-secondary); }
+.studio-artifact-toolbar { padding: 0 var(--artifact-inset) 14px; }
+.studio-artifact-preview .studio-artifact-compare[aria-pressed="true"] { background: var(--studio-selected); color: var(--studio-selected-ink); }
+.studio-artifact-summary { margin-inline-start: auto; color: var(--studio-secondary); font-size: var(--studio-caption-size); }
+.studio-artifact-panes {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	grid-auto-rows: minmax(0, 1fr);
+	gap: 1px;
+	border-block: 1px solid var(--studio-hairline);
+	background: var(--studio-hairline);
+}
+.studio-artifact-panes.studio-artifact-split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.studio-artifact-panes section {
+	display: grid;
+	grid-template-rows: auto minmax(0, 1fr);
+	grid-template-columns: minmax(0, 1fr);
+	background: var(--studio-canvas);
+}
+.studio-artifact-caption {
+	padding: 8px var(--artifact-inset);
+	background: color-mix(in srgb, var(--studio-ink) 4%, var(--studio-canvas));
+	color: var(--studio-secondary);
+	font-size: var(--studio-caption-size);
+	font-variant-numeric: tabular-nums;
+}
+.studio-artifact-caption strong { color: var(--studio-ink); font-weight: 550; }
+.studio-artifact-caption time { margin-inline-start: auto; }
+.studio-artifact-content { overflow: auto; overscroll-behavior: contain; padding: 16px var(--artifact-inset); user-select: text; }
+.studio-artifact-image { display: block; width: 100%; height: 100%; object-fit: contain; }
+.studio-artifact-text {
+	font: var(--studio-body-size)/1.7 var(--monaco-monospace-font);
+	margin: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	tab-size: 4;
+}
+.studio-artifact-text mark { color: inherit; box-decoration-break: clone; }
+.studio-artifact-text .studio-artifact-original { background: var(--vscode-diffEditor-removedTextBackground); text-decoration: line-through; }
+.studio-artifact-text .studio-artifact-modified { background: var(--vscode-diffEditor-insertedTextBackground); text-decoration: underline; text-underline-offset: 3px; }
+.studio-artifact-source, .studio-artifact-notice, .studio-artifact-error, .studio-artifact-empty {
+	overflow-wrap: anywhere;
+	color: var(--studio-secondary);
+	line-height: 1.5;
+	font-size: var(--studio-caption-size);
+}
+.studio-artifact-source, .studio-artifact-notice { padding-inline: var(--artifact-inset); max-height: 4.5em; overflow: auto; }
+.studio-artifact-source { padding-top: 10px; min-height: 1.5em; box-sizing: content-box; }
+.studio-artifact-error, .studio-artifact-notice:not(:empty) { color: var(--studio-ink); }
+.studio-artifact-preview footer { padding: 10px var(--artifact-inset) 16px; justify-content: flex-end; }
+.studio-artifact-preview .studio-artifact-remove { margin-inline-end: auto; color: var(--studio-secondary); padding-inline: 4px; }
+.studio-artifact-preview :is(.studio-artifact-remove:hover, .studio-artifact-confirm) { color: var(--vscode-errorForeground); }
+.studio-artifact-confirmation > span { flex: 1 1 220px; line-height: 1.5; }
+.studio-artifact-preview .studio-artifact-export { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+.studio-artifact-preview .studio-artifact-export:enabled:hover { background: var(--vscode-button-hoverBackground); }
+.studio-artifact-preview button:disabled { opacity: .55; cursor: default; }
+.studio-artifact-preview[aria-busy="true"] button { cursor: progress; }
+@media (max-width: 640px) {
+	.studio-artifact-panes.studio-artifact-split { grid-template-columns: minmax(0, 1fr); }
+	.monaco-workbench dialog.studio-artifact-preview[open]:has(.studio-artifact-split) {
+		grid-template-rows: auto auto minmax(164px, 1fr) auto auto auto;
+	}
+	.studio-artifact-preview :is(select, button) { padding-inline: 7px; }
+	.studio-artifact-preview .studio-artifact-caption { padding-block: 6px; }
+	.studio-artifact-split .studio-artifact-content { padding-block: 8px; }
+	.studio-artifact-split .studio-artifact-text { line-height: 1.45; }
+}
+@media (max-width: 440px), (max-height: 500px) {
+	.monaco-workbench dialog.studio-artifact-preview { width: calc(100vw - 16px); height: calc(100dvh - 16px); }
+	.studio-artifact-preview header { padding-block: 8px; }
+	.studio-artifact-toolbar { padding-bottom: 8px; }
+	.studio-artifact-source { padding-top: 6px; }
+	.studio-artifact-preview footer { padding-block: 8px; }
+}

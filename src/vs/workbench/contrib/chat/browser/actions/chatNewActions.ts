@@ -118,7 +118,8 @@ export function registerNewChatActions() {
 				keybinding: {
 					weight: KeybindingWeight.WorkbenchContrib + 1,
 					primary: KeyMod.CtrlCmd | KeyCode.KeyN,
-					secondary: [KeyMod.CtrlCmd | KeyCode.KeyL],
+					// Ctrl+L on Windows and Linux returns to the current Studio
+					// conversation. Keep the separate macOS Control+L shortcut.
 					mac: {
 						primary: KeyMod.CtrlCmd | KeyCode.KeyN,
 						secondary: [KeyMod.WinCtrl | KeyCode.KeyL]

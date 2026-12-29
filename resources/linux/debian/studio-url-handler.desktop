@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=@@NAME_LONG@@ URL Handler
+Comment=Open a link in @@NAME_LONG@@
+Comment[zh_CN]=在 @@NAME_LONG@@ 中打开链接
+Exec=@@EXEC@@ --open-url %U
+Icon=@@ICON@@
+Type=Application
+NoDisplay=true
+StartupNotify=true
+Categories=Development;IDE;
+MimeType=x-scheme-handler/@@URLPROTOCOL@@;

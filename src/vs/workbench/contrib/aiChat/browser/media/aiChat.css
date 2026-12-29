@@ -1,7 +1,7 @@
 /* AI Studio Chat Panel — Design System */
 .ai-chat-container {
   background: var(--vscode-sideBar-background);
-  font-family: var(--vscode-font-family);
+  font-family: inherit;
   font-size: 13px;
   color: var(--vscode-foreground);
   display: flex;
@@ -114,7 +114,7 @@
 
 .ai-code-card__diff {
   border-top: 1px solid var(--vscode-panel-border);
-  font-family: var(--vscode-editor-font-family);
+  font-family: var(--monaco-monospace-font);
   font-size: 11px; line-height: 1.7; padding: 10px 14px;
   white-space: pre; overflow-x: auto;
 }
@@ -179,7 +179,7 @@
 .ai-chat-input__field {
   flex: 1; background: transparent; border: none;
   color: var(--vscode-input-foreground); font-size: 13px;
-  font-family: var(--vscode-font-family); outline: none; padding: 4px 0;
+  font-family: inherit; outline: none; padding: 4px 0;
 }
 
 .ai-chat-input__field::placeholder { color: var(--vscode-input-placeholderForeground); }

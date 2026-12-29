@@ -7,6 +7,7 @@ import * as assert from 'assert';
 import { Emitter } from '../../../src/vs/base/common/event.js';
 import { TestConfigurationService } from '../../../src/vs/platform/configuration/test/common/testConfigurationService.js';
 import { NullLogService } from '../../../src/vs/platform/log/common/log.js';
+import { StudioLLMProviderService } from '../../../src/vs/platform/ai/browser/llmProviderService.js';
 import { AIModelService } from '../../../src/vs/platform/ai/browser/aiModelService.js';
 import type { IAIKeychainService } from '../../../src/vs/platform/ai/browser/credentialService.js';
 import { AnthropicProvider } from '../../../src/vs/platform/ai/common/anthropicProvider.js';
@@ -34,7 +35,8 @@ suite('User reasoning selection', () => {
 	test('shared model service sends changed user effort on the next real provider request', async () => {
 		const config = new TestConfigurationService({ 'ai.apiType': 'openai', 'ai.modelId': 'gpt-5.2', 'ai.apiBase': 'https://gateway.invalid', 'ai.reasoningEffort': 'low' });
 		const change = new Emitter<void>();
-		const service = new AIModelService(config, new NullLogService(), { onDidChangeApiKey: change.event, async getApiKey() { return 'fixture'; } } as IAIKeychainService);
+		const extensions = new StudioLLMProviderService();
+		const service = new AIModelService(config, new NullLogService(), { onDidChangeApiKey: change.event, async getApiKey() { return 'fixture'; } } as IAIKeychainService, extensions);
 		const bodies: Record<string, unknown>[] = [];
 		globalThis.fetch = async (url, init) => {
 			assert.strictEqual(String(url), 'https://gateway.invalid/chat/completions');
@@ -54,7 +56,7 @@ suite('User reasoning selection', () => {
 				assert.ok(!Object.hasOwn(body, 'max_tokens'));
 				assert.ok(!Object.hasOwn(body, 'temperature'));
 			}
-		} finally { service.dispose(); change.dispose(); config.onDidChangeConfigurationEmitter.dispose(); }
+		} finally { service.dispose(); extensions.dispose(); change.dispose(); config.onDidChangeConfigurationEmitter.dispose(); }
 	});
 
 	test('Claude effort uses output_config without enabling unsupported thinking round trips', async () => {

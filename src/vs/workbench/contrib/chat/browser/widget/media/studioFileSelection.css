@@ -1,0 +1,51 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.studio-file-selection {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 10px;
+	padding: 8px 16px 16px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.studio-file-selection .studio-selection-path {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--vscode-foreground);
+}
+
+.studio-file-selection .studio-selection-editor {
+	height: min(42vh, 360px);
+	border: 1px solid var(--vscode-widget-border, transparent);
+	border-radius: 8px;
+	overflow: hidden;
+}
+
+.studio-file-selection .studio-selection-editor:focus-within {
+	border-color: var(--vscode-focusBorder);
+}
+
+.studio-file-selection .studio-selection-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.studio-file-selection .studio-selection-actions > span {
+	margin-inline-end: auto;
+}
+
+.studio-file-selection .invalid {
+	color: var(--vscode-errorForeground);
+}
+
+.studio-file-selection .studio-selection-actions .monaco-button {
+	width: auto;
+	padding-inline: 14px;
+	border-radius: 6px;
+}

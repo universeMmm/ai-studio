@@ -1,0 +1,32 @@
+{
+	"name": "chat-b",
+	"publisher": "fixture",
+	"displayName": "工具提供方 B",
+	"version": "1.0.0",
+	"engines": {
+		"vscode": "^1.100.0"
+	},
+	"main": "./extension.js",
+	"enabledApiProposals": [
+		"aiLLMProvider"
+	],
+	"activationEvents": [
+		"onStartupFinished"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false
+		}
+	},
+	"studioExample": {
+		"port": 46592,
+		"provider": {
+			"id": "catalog",
+			"label": "工具提供方 B",
+			"target": "loop-b",
+			"capabilities": {
+				"tools": true
+			}
+		}
+	}
+}

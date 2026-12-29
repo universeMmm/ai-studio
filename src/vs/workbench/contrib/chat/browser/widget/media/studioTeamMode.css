@@ -1,0 +1,102 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.chat-input-toolbars:has(> .studio-team-mode:not([hidden])) {
+	container: studio-composer-tools / inline-size;
+}
+
+button.studio-team-mode:not([hidden]) {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	gap: 5px;
+	box-sizing: border-box;
+	min-width: var(--studio-control-size);
+	height: var(--studio-control-size);
+	padding: 0 7px;
+	border: 1px solid transparent;
+	border-radius: var(--studio-row-radius);
+	color: var(--studio-secondary);
+	background: transparent;
+	font: inherit;
+	font-size: var(--studio-body-size);
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+button.studio-team-mode .studio-team-mode-count {
+	min-width: 16px;
+	padding-inline: 3px;
+	box-sizing: border-box;
+	border-radius: 8px;
+	background: var(--vscode-toolbar-hoverBackground);
+	font-size: var(--studio-caption-size);
+	font-variant-numeric: tabular-nums;
+	line-height: 16px;
+}
+
+.monaco-workbench button.studio-team-mode > .codicon {
+	color: inherit;
+}
+
+button.studio-team-mode:enabled:hover {
+	color: var(--studio-ink);
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+button.studio-team-mode[aria-pressed="true"]:enabled {
+	color: var(--studio-selected-ink);
+	background: var(--studio-selected);
+	border-color: var(--vscode-contrastActiveBorder, transparent);
+}
+
+button.studio-team-mode[aria-pressed="true"]:enabled:hover {
+	border-color: currentColor;
+}
+
+button.studio-team-mode[aria-pressed="true"] .studio-team-mode-count {
+	color: var(--studio-selected);
+	background: var(--studio-selected-ink);
+	font-weight: 600;
+}
+
+/* High contrast list selections can be translucent or have no foreground.
+ * Inverting those tokens would hide the number against the selected row. */
+.monaco-workbench:is(.hc-black, .hc-light) button.studio-team-mode[aria-pressed="true"] .studio-team-mode-count {
+	background: var(--studio-ink);
+	color: var(--studio-canvas);
+}
+
+button.studio-team-mode:disabled {
+	cursor: default;
+	color: var(--vscode-disabledForeground);
+}
+
+button.studio-team-mode:focus-visible {
+	outline: 2px solid var(--studio-focus);
+	outline-offset: -2px;
+}
+
+@container studio-composer-tools (max-width: 500px) {
+	button.studio-team-mode:not([hidden]) { gap: 3px; padding-inline: 4px; }
+	.studio-team-mode-label { display: none; }
+}
+
+@container studio-composer-tools (max-width: 310px) {
+	.studio-chat-editor .chat-input-picker-item .action-label.studio-model-picker .model-picker-name { padding-inline: 2px; gap: 3px; }
+	.studio-chat-editor .studio-model-picker .model-picker-name > .codicon-zap { display: none; }
+}
+
+/* The complete name and effort stay available in the title and accessible
+ * label. Keep the leading characters of the current model visible. */
+@container studio-composer-tools (max-width: 268px) {
+	.studio-chat-editor .studio-model-picker .model-picker-name > :is(.studio-picker-effort, .codicon-chevron-down) { display: none; }
+	.studio-chat-editor .interactive-session .chat-input-toolbar .monaco-action-bar .actions-container { gap: 2px; }
+}
+
+@container studio-composer-tools (max-width: 240px) {
+	.studio-team-mode-count { display: none; }
+}

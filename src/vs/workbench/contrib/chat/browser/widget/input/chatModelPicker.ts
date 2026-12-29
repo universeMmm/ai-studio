@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../../../base/browser/dom.js';
-import '../media/studioModelMenu.css';
 import { StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEvent.js';
 import { renderMarkdown } from '../../../../../../base/browser/markdownRenderer.js';
 import { renderIcon } from '../../../../../../base/browser/ui/iconLabel/iconLabels.js';
@@ -32,15 +31,16 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../../../pl
 import { IContextViewService, IOpenContextView } from '../../../../../../platform/contextview/browser/contextView.js';
 import { getAIReasoningEfforts } from '../../../../../../platform/ai/common/aiReasoning.js';
 import { getUserAIConfiguration } from '../../../../../../platform/ai/common/aiSecurityConfiguration.js';
+import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { TelemetryTrustedValue } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
-const MODEL_CONFIGURATION_OPEN_COMMAND_ID = 'chat.modelConfiguration.open';
 import { IModelControlEntry, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../common/languageModels.js';
 import { ChatEntitlement, IChatEntitlementService, isProUser } from '../../../../../services/chat/common/chatEntitlementService.js';
 import * as semver from '../../../../../../base/common/semver/semver.js';
 import { IModelPickerDelegate } from './modelPickerActionItem.js';
+import { createManageModelsAction, getModelPickerAccessibilityProvider, showStudioModelMenu } from './studioModelMenu.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { GitHubPaths, IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IUpdateService, StateType } from '../../../../../../platform/update/common/update.js';
@@ -354,18 +354,6 @@ function shouldShowManageModelsAction(chatEntitlementService: IChatEntitlementSe
 		chatEntitlementService.entitlement === ChatEntitlement.Business ||
 		chatEntitlementService.entitlement === ChatEntitlement.Enterprise ||
 		chatEntitlementService.isInternal;
-}
-
-function createManageModelsAction(commandService: ICommandService): IActionWidgetDropdownAction {
-	return {
-		id: 'manageModels',
-		enabled: true,
-		checked: false,
-		class: ThemeIcon.asClassName(Codicon.gear),
-		tooltip: localize('chat.manageModels.tooltip', "Manage Language Models"),
-		label: localize('chat.manageModels', "Manage Models..."),
-		run: () => { commandService.executeCommand(MODEL_CONFIGURATION_OPEN_COMMAND_ID); }
-	};
 }
 
 /**
@@ -735,34 +723,7 @@ export function buildModelPickerItems(
 	return items;
 }
 
-export function getModelPickerAccessibilityProvider() {
-	return {
-		getAriaLabel(element: IActionListItem<IActionWidgetDropdownAction>) {
-			if (element.kind !== ActionListItemKind.Action) {
-				return null;
-			}
-			const description = element.ariaDescription ?? (typeof element.description === 'string' ? element.description : element.description?.value);
-			return [element.label, element.badge, description].filter((part): part is string => !!part).join(', ');
-		},
-		isChecked(element: IActionListItem<IActionWidgetDropdownAction>) {
-			if (element.isSectionToggle) {
-				return undefined;
-			}
-			return element.kind === ActionListItemKind.Action ? !!element?.item?.checked : undefined;
-		},
-		getRole: (element: IActionListItem<IActionWidgetDropdownAction>) => {
-			if (element.isSectionToggle) {
-				return 'menuitem';
-			}
-			switch (element.kind) {
-				case ActionListItemKind.Action: return 'menuitemradio';
-				case ActionListItemKind.Separator: return 'separator';
-				default: return 'separator';
-			}
-		},
-		getWidgetRole: () => 'menu',
-	} as const;
-}
+export { getModelPickerAccessibilityProvider };
 
 function createUnavailableModelItem(
 	id: string,
@@ -879,6 +840,7 @@ export class ModelPickerWidget extends Disposable {
 		@IDefaultAccountService private readonly _defaultAccountService: IDefaultAccountService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IContextViewService private readonly _contextViewService: IContextViewService,
+		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 	) {
 		super();
 
@@ -1184,7 +1146,8 @@ export class ModelPickerWidget extends Disposable {
 
 		const models = this._delegate.getModels();
 		if (studio) {
-			this._showStudioModelMenu(anchorElement, models.filter(model => model.metadata.vendor === 'ai-studio'), previousModel?.identifier, onSelect);
+			this._instantiationService.invokeFunction(showStudioModelMenu, anchorElement, this._studioPopoverOwner,
+				models.filter(model => model.metadata.vendor === 'ai-studio'), previousModel?.identifier, onSelect);
 			return;
 		}
 		const isPro = isProUser(this._entitlementService.entitlement);
@@ -1297,70 +1260,6 @@ export class ModelPickerWidget extends Disposable {
 		}
 	}
 
-	private _showStudioModelMenu(anchor: HTMLElement, models: ILanguageModelChatMetadataAndIdentifier[], selectedId: string | undefined, onSelect: (model: ILanguageModelChatMetadataAndIdentifier) => void): void {
-		// eslint-disable-next-line no-restricted-syntax -- Integrate with an existing widget whose DOM nodes are not exposed as handles.
-		const currentAnchor = () => anchor.isConnected ? anchor : this._studioPopoverOwner?.querySelector<HTMLElement>('.studio-model-picker .model-picker-name') ?? anchor;
-		if (!models.length) {
-			void this._commandService.executeCommand(MODEL_CONFIGURATION_OPEN_COMMAND_ID);
-			return;
-		}
-		const items: IActionListItem<IActionWidgetDropdownAction>[] = [
-			{ kind: ActionListItemKind.Header, label: localize('studio.models.choose', "选择模型") },
-			{ kind: ActionListItemKind.Header, label: localize('studio.models.configured', "已配置模型") },
-			...models.map(model => {
-				const checked = model.identifier === selectedId;
-				const action: IActionWidgetDropdownAction = toAction({
-					id: model.identifier, label: model.metadata.name, enabled: true, checked,
-					run: () => onSelect(model),
-				});
-				return {
-					kind: ActionListItemKind.Action,
-					item: action,
-					label: action.label,
-					group: { title: '', icon: checked ? Codicon.check : Codicon.blank },
-					className: 'studio-model-menu-item',
-				};
-			}),
-			{ kind: ActionListItemKind.Separator },
-			{
-				kind: ActionListItemKind.Action,
-				item: createManageModelsAction(this._commandService),
-				label: localize('studio.models.manage', "管理模型…"),
-				hideIcon: true,
-				showAlways: true,
-				className: 'studio-model-menu-manage',
-			},
-		];
-		const width = Math.max(160, Math.min(320, dom.getWindow(anchor).innerWidth - 40));
-		const accessibility = getModelPickerAccessibilityProvider();
-		anchor.setAttribute('aria-expanded', 'true');
-		this._actionWidgetService.show(
-			'StudioModelPicker', false, items,
-			{
-				onSelect: action => { this._actionWidgetService.hide(); void action.run(); },
-				onHide: () => {
-					const target = currentAnchor();
-					target.setAttribute('aria-expanded', 'false');
-					if (target.isConnected) { target.focus(); }
-				},
-			},
-			anchor, undefined, [],
-			{
-				...accessibility,
-				getRole: item => item.className === 'studio-model-menu-manage' ? 'menuitem' : accessibility.getRole(item),
-				isChecked: item => item.className === 'studio-model-menu-manage' ? undefined : accessibility.isChecked(item),
-			},
-			{
-				minWidth: width, maxWidth: width, actionItemHeight: 36,
-				showFilter: models.length > 8,
-				filterPlaceholder: localize('studio.models.search', "搜索模型"),
-				focusFilterOnOpen: models.length > 8,
-				reserveSubmenuSpace: false,
-				hideDefaultKeybindingTooltip: true,
-			}
-		);
-	}
-
 	private _updateBadge(): void {
 		if (this._badgeIcon) {
 			if (this._badge) {
@@ -1387,13 +1286,13 @@ export class ModelPickerWidget extends Disposable {
 
 		// --- Name section ---
 		const nameChildren: (HTMLElement | string)[] = [];
-		if (studio) {
+		const configuredName = this._configurationService.getValue<string>('ai.modelName') || this._configurationService.getValue<string>('ai.modelId');
+		if (studio && configuredName) {
 			nameChildren.push(renderIcon(Codicon.zap));
-		} else if (statusIcon) {
+		} else if (!studio && statusIcon) {
 			nameChildren.push(renderIcon(statusIcon));
 		}
-		const configuredName = this._configurationService.getValue<string>('ai.modelName') || this._configurationService.getValue<string>('ai.modelId');
-		const modelLabel = studio ? configuredName || localize('studio.model.configure', "配置模型") : name ?? (this._delegate.showManageModelsAction() && !this._delegate.getModels().length
+		const modelLabel = studio ? configuredName || localize('studio.model.none', "未选择模型") : name ?? (this._delegate.showManageModelsAction() && !this._delegate.getModels().length
 			? localize('studio.model.configure', "配置模型")
 			: localize('chat.modelPicker.auto', "Auto"));
 		// In PRU mode, append the config description (e.g. thinking effort) to the button label
@@ -1401,7 +1300,8 @@ export class ModelPickerWidget extends Disposable {
 		const configDescription = !studio && !isUBB && this._selectedModel
 			? getModelConfigurationDescription(this._selectedModel, this._languageModelsService)
 			: undefined;
-		const fullLabel = configDescription
+		const activeExtension = studio ? this._getActiveModel()?.metadata.studioExtension : undefined;
+		const fullLabel = activeExtension && !activeExtension.available ? modelLabel + ' · 扩展模型不可用' : configDescription
 			? `${modelLabel} · ${configDescription}`
 			: modelLabel;
 		const studioEffort = studio ? this._getConfigProperty('navigation') : undefined;
@@ -1409,7 +1309,10 @@ export class ModelPickerWidget extends Disposable {
 		const studioEffortLabel = studioEffort?.schema.enumItemLabels?.[effortIndex] ?? localize('studio.reasoning.default', "默认");
 		nameChildren.push(dom.$('span.chat-input-picker-label', undefined, fullLabel));
 		if (studio) {
-			nameChildren.push(dom.$('span.studio-picker-effort', undefined, studioEffortLabel), renderIcon(Codicon.chevronDown));
+			if (configuredName && !activeExtension && studioEffort?.value !== undefined && studioEffort.value !== 'default') {
+				nameChildren.push(dom.$('span.studio-picker-effort', undefined, studioEffortLabel));
+			}
+			nameChildren.push(renderIcon(Codicon.chevronDown));
 			this._nameButton.classList.toggle('studio-effort-active', studioEffort?.value !== undefined && studioEffort.value !== 'default');
 			this._nameButton.classList.toggle('studio-effort-ultra', studioEffort?.value === 'ultra');
 		}
@@ -1417,7 +1320,8 @@ export class ModelPickerWidget extends Disposable {
 			nameChildren.push(this._badgeIcon);
 		}
 		dom.reset(this._nameButton, ...nameChildren);
-		this._nameButton.setAttribute('aria-label', studio ? localize('studio.reasoning.pickerLabel', "模型：{0}，推理强度：{1}", fullLabel, studioEffortLabel) : localize('chat.modelPicker.ariaLabel', "Pick Model, {0}", fullLabel));
+		const studioLabel = configuredName ? localize('studio.reasoning.pickerLabel', "模型：{0}，推理强度：{1}", fullLabel, studioEffortLabel) : fullLabel;
+		this._nameButton.setAttribute('aria-label', studio ? studioLabel : localize('chat.modelPicker.ariaLabel', "Pick Model, {0}", fullLabel));
 		this._nameButton.setAttribute('aria-haspopup', studio ? 'dialog' : 'true');
 		this._nameButton.title = this._nameButton.getAttribute('aria-label') ?? fullLabel;
 

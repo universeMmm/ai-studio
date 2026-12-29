@@ -30,7 +30,7 @@ import { IResourceWorkingCopy, ResourceWorkingCopy } from './resourceWorkingCopy
 import { IFileWorkingCopy, IFileWorkingCopyModel, IFileWorkingCopyModelFactory, SnapshotContext } from './fileWorkingCopy.js';
 import { IMarkdownString } from '../../../../base/common/htmlContent.js';
 import { IProgress, IProgressService, IProgressStep, ProgressLocation } from '../../../../platform/progress/common/progress.js';
-import { isCancellationError } from '../../../../base/common/errors.js';
+import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 
 /**
  * Stored file specific working copy model factory.
@@ -71,6 +71,12 @@ export interface IStoredFileWorkingCopyModel extends IFileWorkingCopyModel {
 	 * to the state before saving.
 	 */
 	pushStackElement(): void;
+
+	/**
+	 * Optionally deserialize without changing the model. The returned synchronous
+	 * update is applied only if the working copy has not changed in the meantime.
+	 */
+	prepareUpdate?(contents: VSBufferReadableStream, token: CancellationToken): Promise<() => void>;
 
 	/**
 	 * Optionally allows a stored file working copy model to
@@ -612,6 +618,11 @@ export class StoredFileWorkingCopy<M extends IStoredFileWorkingCopyModel> extend
 			if (currentVersionId !== this.versionId) {
 				this.trace('resolveFromFile() - exit - without resolving because file working copy content changed');
 
+				// Report the same cancellation as a change during deserialization.
+				if (this.model?.prepareUpdate) {
+					throw new CancellationError();
+				}
+
 				return;
 			}
 
@@ -656,6 +667,17 @@ export class StoredFileWorkingCopy<M extends IStoredFileWorkingCopyModel> extend
 			return;
 		}
 
+		// Keep tracking local edits during slow deserialization. Do not adopt the
+		// incoming file's etag unless its contents will actually be applied.
+		let applyUpdate: (() => void) | undefined;
+		if (this.model?.prepareUpdate) {
+			const version = this.versionId;
+			applyUpdate = await this.model.prepareUpdate(content.value, CancellationToken.None);
+			if (this.isDisposed() || version !== this.versionId) {
+				throw new CancellationError();
+			}
+		}
+
 		// Update our resolved disk stat
 		this.updateLastResolvedFileStat({
 			resource: this.resource,
@@ -674,7 +696,14 @@ export class StoredFileWorkingCopy<M extends IStoredFileWorkingCopyModel> extend
 		});
 
 		// Update existing model if we had been resolved
-		if (this.isResolved()) {
+		if (applyUpdate) {
+			this.ignoreDirtyOnModelContentChange = true;
+			try {
+				applyUpdate();
+			} finally {
+				this.ignoreDirtyOnModelContentChange = false;
+			}
+		} else if (this.isResolved()) {
 			await this.doUpdateModel(content.value);
 		}
 
@@ -1287,8 +1316,10 @@ export class StoredFileWorkingCopy<M extends IStoredFileWorkingCopyModel> extend
 				// FileNotFound means the file got deleted meanwhile, so ignore it
 				if ((error as FileOperationError).fileOperationResult !== FileOperationResult.FILE_NOT_FOUND) {
 
-					// Set flags back to previous values, we are still dirty if revert failed
-					undoSetDirty();
+					// A forced revert of a clean model may now have a new, unsaved edit.
+					if (wasDirty || !this.dirty || !this.model.prepareUpdate) {
+						undoSetDirty();
+					}
 
 					throw error;
 				}

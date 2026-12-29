@@ -263,7 +263,14 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 		super();
 	}
 
+	protected get backgroundSmokeTest(): boolean {
+		return !this.environmentMainService.isBuilt && !!this.environmentMainService.args['enable-smoke-test-driver'] && process.env['VSCODE_TEST_BACKGROUND'] === '1';
+	}
+
 	protected applyState(state: IWindowState, hasMultipleDisplays = electron.screen.getAllDisplays().length > 0): void {
+		if (this.backgroundSmokeTest) {
+			return; // Restoring maximized or fullscreen state can show a hidden window.
+		}
 
 		// TODO@electron (Electron 4 regression): when running on multiple displays where the target display
 		// to open the window has a larger resolution than the primary display, the window will not size
@@ -343,6 +350,9 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 	}
 
 	focus(options?: { mode: FocusMode }): void {
+		if (this.backgroundSmokeTest) {
+			return;
+		}
 		switch (options?.mode ?? FocusMode.Transfer) {
 			case FocusMode.Transfer:
 				this.doFocusWindow();
@@ -706,11 +716,16 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 				additionalArguments: [`--vscode-window-config=${this.configObjectUrl.resource.toString()}`],
 				v8CacheOptions: this.environmentMainService.useCodeCache ? 'bypassHeatCheck' : 'none'
 			};
-			if (config.isSessionsWindow) {
-				webPreferences.backgroundThrottling = false; // keep agents window responsive when in background
+			if (config.isSessionsWindow || this.backgroundSmokeTest) {
+				webPreferences.backgroundThrottling = false; // Keep agents and explicitly hidden test windows responsive.
 			}
 
 			const options = instantiationService.invokeFunction(defaultBrowserWindowOptions, this.windowState, undefined, webPreferences);
+			if (this.backgroundSmokeTest) {
+				options.show = false;
+				options.focusable = false;
+				options.skipTaskbar = true;
+			}
 
 			// Create the browser window
 			mark('code/willCreateCodeBrowserWindow');
@@ -1188,7 +1203,7 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 
 		// Make window visible if it did not open in N seconds because this indicates an error
 		// Only do this when running out of sources and not when running tests
-		if (!this.environmentMainService.isBuilt && !this.environmentMainService.extensionTestsLocationURI) {
+		if (!this.environmentMainService.isBuilt && !this.environmentMainService.extensionTestsLocationURI && !this.backgroundSmokeTest) {
 			this._register(new RunOnceScheduler(() => {
 				if (this._win && !this._win.isVisible() && !this._win.isMinimized()) {
 					this._win.show();

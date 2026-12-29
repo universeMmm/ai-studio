@@ -781,6 +781,12 @@ suite('ExtHostTypes', function () {
 		assert.throws(() => types.FileDecoration.validate({ badge: 'ããã' }));
 	});
 
+	test('tool result text retains its explicit audience across serialization', () => {
+		const part = new types.LanguageModelTextPart('user-only caption', [types.LanguageModelPartAudience.User]);
+		assert.deepStrictEqual(part.toJSON().audience, [types.LanguageModelPartAudience.User]);
+		assert.strictEqual(new types.LanguageModelTextPart('ordinary response').audience, undefined);
+	});
+
 	test('runtime stable, type-def changed', function () {
 		// see https://github.com/microsoft/vscode/issues/231938
 		const m = new types.LanguageModelChatMessage(types.LanguageModelChatMessageRole.User, []);

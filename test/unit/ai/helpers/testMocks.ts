@@ -10,22 +10,30 @@
  *  changes will cause compile-time errors here, not silent test failures.
  *--------------------------------------------------------------------------------------------*/
 
+import type { IStudioFileEdits } from '../../../../src/vs/platform/ai/browser/studioFileEdits.js';
 import type { IAIModelService } from '../../../../src/vs/platform/ai/browser/aiModelService.js';
 import type { IAIIndexService } from '../../../../src/vs/platform/ai/browser/aiIndexService.js';
 import type { IAIContextService, BuildContextInput } from '../../../../src/vs/platform/ai/browser/aiContextService.js';
+import type { IStudioAgentMiddlewareService } from '../../../../src/vs/platform/ai/common/agentMiddleware.js';
 import type { AIMessage, AITool, AIRequestOptions, AIStreamCallbacks, AICompletionOptions, AICompletionCallbacks, FileContext, AIModel, CodeSnippet } from '../../../../src/vs/platform/ai/common/aiTypes.js';
-import type { IFileService } from '../../../../src/vs/platform/files/common/files.js';
-import type { ILogService } from '../../../../src/vs/platform/log/common/log.js';
+import type { IFileContent, IFileService } from '../../../../src/vs/platform/files/common/files.js';
+import { FileService } from '../../../../src/vs/platform/files/common/fileService.js';
+import { InMemoryFileSystemProvider } from '../../../../src/vs/platform/files/common/inMemoryFilesystemProvider.js';
+import { type ILogService, NullLogService } from '../../../../src/vs/platform/log/common/log.js';
 import type { IConfigurationService } from '../../../../src/vs/platform/configuration/common/configuration.js';
-import type { IDiffStore } from '../../../../src/vs/workbench/contrib/aiDiffApply/browser/diffStore.js';
+import { TestConfigurationService } from '../../../../src/vs/platform/configuration/test/common/testConfigurationService.js';
+import { DiffStore, type IDiffStore } from '../../../../src/vs/workbench/contrib/aiDiffApply/browser/diffStore.js';
 import type { IMarkerService } from '../../../../src/vs/platform/markers/common/markers.js';
 import { type IWorkspaceContextService, type IWorkspace, WorkspaceFolder } from '../../../../src/vs/platform/workspace/common/workspace.js';
 import { AIAgentService } from '../../../../src/vs/platform/ai/browser/aiAgentService.js';
 import { TaskManager } from '../../../../src/vs/platform/ai/common/taskManager.js';
 import { UserMemoryStore } from '../../../../src/vs/platform/ai/common/userMemoryStore.js';
 import { SubAgentManager } from '../../../../src/vs/platform/ai/browser/subAgentManager.js';
-import { Emitter } from '../../../../src/vs/base/common/event.js';
+import { VSBuffer } from '../../../../src/vs/base/common/buffer.js';
+import { Emitter, Event } from '../../../../src/vs/base/common/event.js';
+import { isEqualOrParent } from '../../../../src/vs/base/common/resources.js';
 import { URI } from '../../../../src/vs/base/common/uri.js';
+import { upcastPartial } from '../../../../src/vs/base/test/common/mock.js';
 
 // ── AI Model Service ──────────────────────────────────────────
 
@@ -34,6 +42,10 @@ export class MockAIModelService implements IAIModelService {
 	currentProviderId: 'openai' = 'openai';
 	currentModelId = 'mock-model';
 	currentModelName = 'Mock Model';
+	readonly connectionState = 'configured' as const;
+	readonly onDidChangeConnectionState = Event.None;
+	readonly hasChatResponse = false;
+	readonly onDidReceiveFirstChatResponse = Event.None;
 
 	private _script: Array<{ type: string; toolName?: string; toolInput?: Record<string, unknown>; text?: string }> = [];
 	private _turn = 0;
@@ -107,81 +119,59 @@ export class MockAIContextService implements IAIContextService {
 
 // ── Log Service ───────────────────────────────────────────────
 
-export class MockLogService implements ILogService {
-	declare readonly _serviceBrand: undefined;
-	info(..._args: any[]): void { }
-	error(..._args: any[]): void { }
-	warn(..._args: any[]): void { }
-	trace(..._args: any[]): void { }
-	debug(..._args: any[]): void { }
-}
+export { NullLogService as MockLogService };
 
 // ── Configuration Service ─────────────────────────────────────
 
-export class MockConfigurationService implements Partial<IConfigurationService> {
-	_serviceBrand: undefined;
-	private _values: Record<string, unknown> = {};
-
-	setValue(key: string, value: unknown): void { this._values[key] = value; }
-
-	getValue<T>(key: string, defaultValue?: T): T | undefined {
-		return (this._values[key] as T) ?? defaultValue;
-	}
-	inspect<T>(key: string) { return { userValue: this._values[key] as T, value: this._values[key] as T }; }
-
-	onDidChangeConfiguration = new Emitter<any>().event;
-	updateValue = async () => { };
+export class MockConfigurationService extends TestConfigurationService {
+	setValue(key: string, value: unknown): void { void this.setUserConfiguration(key, value); }
+	override updateValue(key: string, value: unknown): Promise<void> { return this.setUserConfiguration(key, value); }
 }
 
 // ── File Service ──────────────────────────────────────────────
 
-export class MockFileService implements Partial<IFileService> {
-	_serviceBrand: undefined;
-	private _files = new Map<string, string>();
+export class MockFileService extends FileService {
+	private seeded = Promise.resolve();
 
-	setFile(path: string, content: string): void { this._files.set(path, content); }
+	constructor(log: ILogService = new NullLogService()) {
+		super(log);
+		this._register(this.registerProvider('file', this._register(new InMemoryFileSystemProvider())));
+	}
+
+	// Callers seed a fixture synchronously. Finish those writes before reading it.
+	setFile(path: string, content: string): void {
+		this.seeded = this.seeded.then(async () => { await this.writeFile(URI.file(path), VSBuffer.fromString(content)); });
+	}
+
+	override async readFile(...args: Parameters<IFileService['readFile']>): Promise<IFileContent> {
+		await this.seeded;
+		return super.readFile(...args);
+	}
 
 	// This fixture has no symbolic links; its virtual resources are already canonical.
-	async realpath(uri: URI): Promise<URI> { return uri; }
-
-	async readFile(uri: any): Promise<{ value: { toString(): string } }> {
-		const path = uri.fsPath || uri.path || String(uri);
-		return { value: { toString: () => this._files.get(path) || '' } };
-	}
-
-	async writeFile(_uri: any, _content: any): Promise<void> { }
-
-	async resolve(_uri: any): Promise<{ children: Array<{ name: string; isDirectory: boolean }> }> {
-		return { children: [] };
-	}
+	override async realpath(uri: URI): Promise<URI> { return uri; }
 }
 
 // ── Diff Store ────────────────────────────────────────────────
 
-export class MockDiffStore implements IDiffStore {
-	declare readonly _serviceBrand: undefined;
-	groups: any[] = [];
-	onDidChange = new Emitter<void>().event;
-
-	async initialize(_ws: string): Promise<void> { }
-	addGroup(_g: any): void { }
-	rejectHunk(_gid: string, _hid: string): void { }
-	rejectAll(_gid: string): void { }
-	getAppliedHunksForFile(_fp: string): any[] { return []; }
-	getAllAppliedHunks(): any[] { return []; }
+export class MockDiffStore extends DiffStore {
+	constructor(files: IFileService = new MockFileService(), log: ILogService = new NullLogService()) {
+		super(files, log);
+	}
 }
 
 // ── Marker Service ────────────────────────────────────────────
 
 export class MockMarkerService implements Partial<IMarkerService> {
 	_serviceBrand: undefined;
-	read = () => [] as any[];
+	read: IMarkerService['read'] = () => [];
 }
 
 // ── Workspace Context Service ─────────────────────────────────
 
 export class MockWorkspaceContextService implements Partial<IWorkspaceContextService> {
 	_serviceBrand: undefined;
+	getWorkspaceFolder = (uri: URI) => this.getWorkspace().folders.find(folder => isEqualOrParent(uri, folder.uri)) ?? null;
 	getWorkspace = (): IWorkspace => ({
 		id: 'test-workspace',
 		folders: [new WorkspaceFolder({ uri: URI.file('/tmp/test-workspace'), name: 'test-workspace', index: 0 })],
@@ -190,7 +180,13 @@ export class MockWorkspaceContextService implements Partial<IWorkspaceContextSer
 
 // ── Agent Deps Factory ────────────────────────────────────────
 
+export const testFileEdits: IStudioFileEdits = {
+	_serviceBrand: undefined, useNative: false, dirtyDocument: async () => undefined, isDirty: () => false, review: async () => false
+};
+
 export interface AgentTestDeps {
+	middlewareService: IStudioAgentMiddlewareService;
+	fileEdits: IStudioFileEdits;
 	aiModelService: IAIModelService;
 	indexService: IAIIndexService;
 	contextService: IAIContextService;
@@ -203,16 +199,20 @@ export interface AgentTestDeps {
 }
 
 export function createAgentDeps(overrides?: Partial<AgentTestDeps>): AgentTestDeps {
+	const logService = overrides?.logService ?? new NullLogService();
+	const fileService = overrides?.fileService ?? new MockFileService(logService);
 	const defaults: AgentTestDeps = {
+		middlewareService: upcastPartial<IStudioAgentMiddlewareService>({ active: false }),
+		fileEdits: testFileEdits,
 		aiModelService: new MockAIModelService(),
 		indexService: new MockAIIndexService(),
 		contextService: new MockAIContextService(),
-		fileService: new MockFileService() as unknown as IFileService,
-		logService: new MockLogService(),
-		configurationService: new MockConfigurationService() as unknown as IConfigurationService,
-		diffStore: new MockDiffStore(),
-		markerService: new MockMarkerService() as unknown as IMarkerService,
-		workspaceContextService: new MockWorkspaceContextService() as unknown as IWorkspaceContextService,
+		fileService,
+		logService,
+		configurationService: new MockConfigurationService(),
+		diffStore: overrides?.diffStore ?? new MockDiffStore(fileService, logService),
+		markerService: upcastPartial<IMarkerService>(new MockMarkerService()),
+		workspaceContextService: upcastPartial<IWorkspaceContextService>(new MockWorkspaceContextService()),
 	};
 	return { ...defaults, ...overrides };
 }
@@ -221,11 +221,11 @@ export function createTestAgent(overrides?: Partial<AgentTestDeps>): AIAgentServ
 	const deps = createAgentDeps(overrides);
 	const subAgents = new SubAgentManager(
 		deps.aiModelService, deps.logService, deps.fileService, deps.workspaceContextService,
-		deps.configurationService, deps.indexService, deps.diffStore, deps.markerService,
+		deps.configurationService, deps.indexService, deps.diffStore, deps.markerService, deps.fileEdits, deps.middlewareService,
 	);
 	return new AIAgentService(
 		deps.aiModelService, deps.indexService, deps.contextService, deps.fileService, deps.logService,
 		deps.configurationService, deps.diffStore, deps.markerService, deps.workspaceContextService,
-		new TaskManager(), subAgents, new UserMemoryStore(deps.fileService, deps.logService),
+		new TaskManager(), subAgents, new UserMemoryStore(deps.fileService, deps.logService), deps.fileEdits, deps.middlewareService,
 	);
 }

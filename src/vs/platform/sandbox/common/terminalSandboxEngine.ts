@@ -251,23 +251,16 @@ export class TerminalSandboxEngine extends Disposable {
 		if (!this._rgPath) {
 			throw new Error('Ripgrep path not resolved');
 		}
-		// Use ELECTRON_RUN_AS_NODE=1 to make Electron executable behave as Node.js
+		// Apply the flag to Electron itself. On Linux a prefix on the entire shell
+		// expression would only set the environment of the preceding cd builtin.
+		const electronEnv = this._runAsNode ? 'ELECTRON_RUN_AS_NODE=1 ' : '';
 		// TMPDIR must be set as environment variable before the command
 		// Quote shell arguments so the wrapped command cannot break out of the outer shell.
 		const commandToRunInSandbox = this._getSandboxCommandWithPreservedCwd(command, cwd);
-		const sandboxRuntimeCommand = `PATH="$PATH":${this._quoteShellArgument(this._pathDirname(this._rgPath))} TMPDIR=${this._quoteShellArgument(this._tempDir.path)} CLAUDE_TMPDIR=${this._quoteShellArgument(this._tempDir.path)} ${this._quoteShellArgument(this._execPath)} ${this._quoteShellArgument(this._srtPath)} --settings ${this._quoteShellArgument(this._sandboxConfigPath)} -c ${this._quoteShellArgument(commandToRunInSandbox)}`;
+		const sandboxRuntimeCommand = `${electronEnv}PATH="$PATH":${this._quoteShellArgument(this._pathDirname(this._rgPath))} TMPDIR=${this._quoteShellArgument(this._tempDir.path)} CLAUDE_TMPDIR=${this._quoteShellArgument(this._tempDir.path)} ${this._quoteShellArgument(this._execPath)} ${this._quoteShellArgument(this._srtPath)} --settings ${this._quoteShellArgument(this._sandboxConfigPath)} -c ${this._quoteShellArgument(commandToRunInSandbox)}`;
 		const wrappedCommand = this._os === OperatingSystem.Linux && cwd?.path && cwd.path !== this._tempDir.path
 			? `cd ${this._quoteShellArgument(this._tempDir.path)}; ${sandboxRuntimeCommand}`
 			: sandboxRuntimeCommand;
-		// On workbench Electron builds the exec path points at the Electron binary, so we
-		// prefix `ELECTRON_RUN_AS_NODE=1` to make it behave as Node.js. Remote workbench and
-		// the agent host already resolve a real `node` binary and the host clears the flag.
-		if (this._runAsNode) {
-			return {
-				command: `ELECTRON_RUN_AS_NODE=1 ${wrappedCommand}`,
-				isSandboxWrapped: true,
-			};
-		}
 		return {
 			command: wrappedCommand,
 			isSandboxWrapped: true,

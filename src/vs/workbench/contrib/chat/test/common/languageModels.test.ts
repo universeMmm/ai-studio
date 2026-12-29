@@ -30,6 +30,19 @@ suite('LanguageModels', function () {
 	const store = new DisposableStore();
 	const activationEvents = new Set<string>();
 
+	test('Studio aliases resolve only by matching model name and vendor', () => {
+		const model = {
+			extension: nullExtensionDescription.identifier, vendor: 'ai-studio', name: 'Claude Sonnet 4.5',
+			family: 'test', version: 'test', id: 'fixture-id', maxInputTokens: 100, maxOutputTokens: 100, isDefaultForLocation: {},
+		} satisfies ILanguageModelChatMetadata;
+		const alias = 'Claude Sonnet 4.5 (ai-studio)';
+		assert.ok(ILanguageModelChatMetadata.matchesQualifiedName(alias, model));
+		assert.ok(ILanguageModelChatMetadata.matchesQualifiedName(model.name, model));
+		assert.ok(!ILanguageModelChatMetadata.matchesQualifiedName(alias, { ...model, name: 'Team model' }));
+		assert.ok(!ILanguageModelChatMetadata.matchesQualifiedName(alias, { ...model, vendor: 'copilot' }));
+		assert.ok(!ILanguageModelChatMetadata.matchesQualifiedName(model.name, { ...model, vendor: 'copilot' }));
+	});
+
 	setup(function () {
 
 		languageModels = new LanguageModelsService(

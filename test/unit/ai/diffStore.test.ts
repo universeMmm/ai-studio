@@ -8,7 +8,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { DiffStore } from '../../../src/vs/workbench/contrib/aiDiffApply/browser/diffStore.js';
+import { DiffStore, IDiffStore } from '../../../src/vs/workbench/contrib/aiDiffApply/browser/diffStore.js';
+import { IDiffRecorder } from '../../../src/vs/platform/ai/common/diffRecorder.js';
+import { ServiceCollection } from '../../../src/vs/platform/instantiation/common/serviceCollection.js';
 import type { DiffGroup, DiffHunk } from '../../../src/vs/workbench/contrib/aiDiffApply/common/diffTypes.js';
 import { upcastPartial } from '../../../src/vs/base/test/common/mock.js';
 import type { IFileService } from '../../../src/vs/platform/files/common/files.js';
@@ -46,6 +48,16 @@ suite('DiffStore', () => {
 		store = new DiffStore(upcastPartial<IFileService>({}), new NullLogService());
 	});
 	teardown(() => store.dispose());
+
+	test('platform writes and workbench review use the same service and preserve request identity', () => {
+		const services = new ServiceCollection([IDiffStore, store]);
+		const writer = services.get(IDiffRecorder);
+		assert.strictEqual(writer, store);
+		writer.addGroup(makeGroup({ sessionId: 'session', chatMessageId: 'request' }));
+		store.acceptHunk('g1', 'h1');
+		assert.strictEqual(store.groups[0].chatMessageId, 'request');
+		assert.strictEqual(store.groups[0].hunks[0].status, 'accepted');
+	});
 
 	test('should start with empty groups', () => {
 		assert.strictEqual(store.groups.length, 0);

@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { Registry } from '../../../src/vs/platform/registry/common/platform.js';
-import { Extensions, type IConfigurationRegistry } from '../../../src/vs/platform/configuration/common/configurationRegistry.js';
+import { Extensions, type IConfigurationNode, type IConfigurationRegistry } from '../../../src/vs/platform/configuration/common/configurationRegistry.js';
 import { getDefaultIgnoredSettings } from '../../../src/vs/platform/userDataSync/common/userDataSync.js';
 import { getIgnoredSettings, merge } from '../../../src/vs/platform/userDataSync/common/settingsMerge.js';
 import { TestConfigurationService } from '../../../src/vs/platform/configuration/test/common/testConfigurationService.js';
@@ -13,7 +13,7 @@ import { TestConfigurationService } from '../../../src/vs/platform/configuration
 suite('Legacy credential settings sync', () => {
 	test('hidden migration-only credentials remain excluded from sync and its opt-in list', () => {
 		const registry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
-		const node = { properties: { 'test.hiddenCredential': { type: 'string', included: false, ignoreSync: true } } };
+		const node: IConfigurationNode = { properties: { 'test.hiddenCredential': { type: 'string', included: false, ignoreSync: true } } };
 		const config = new TestConfigurationService({ 'settingsSync.ignoredSettings': ['-test.hiddenCredential'] });
 		registry.registerConfiguration(node);
 		try {

@@ -470,7 +470,7 @@ export class McpAddConfigurationCommand {
 		store.add(disposableTimeout(() => store.dispose(), 5000));
 	}
 
-	public async run(): Promise<void> {
+	public async run(studio = false): Promise<void> {
 		// Step 1: Choose server type
 		const serverType = await this.getServerType();
 		if (serverType === undefined) {
@@ -485,6 +485,7 @@ export class McpAddConfigurationCommand {
 		switch (serverType) {
 			case AddConfigurationType.Stdio:
 				config = await this.getStdioConfig();
+				if (studio && config) { config = { ...config, sandboxEnabled: true }; }
 				break;
 			case AddConfigurationType.HTTP:
 				config = await this.getSSEConfig();
@@ -540,7 +541,11 @@ export class McpAddConfigurationCommand {
 			});
 		}
 
-		this.showOnceDiscovered(name);
+		if (studio) {
+			this._notificationService.info(localize('studio.mcp.saved', '已保存连接。请在「MCP 连接」中核对权限并连接。'));
+		} else {
+			this.showOnceDiscovered(name);
+		}
 	}
 
 	public async pickForUrlHandler(resource: URI, showIsPrimary = false): Promise<void> {

@@ -328,6 +328,8 @@ export interface IChatPromptSlashCommand {
 	readonly description?: string;
 	readonly argumentHint?: string;
 	readonly userInvocable: boolean;
+	/** Skills may opt out of automatic invocation independently of the picker. */
+	readonly disableModelInvocation?: boolean;
 	readonly extension?: IExtensionDescription;
 	readonly pluginUri?: URI;
 	/**
