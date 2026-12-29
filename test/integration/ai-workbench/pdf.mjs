@@ -363,7 +363,7 @@ async function verifyReview(state) {
 	const states = Object.fromEntries(await dialog().locator('[data-part]:visible').evaluateAll(nodes => nodes.map(el => [el.dataset.part, el.dataset.state])));
 	assert.deepEqual(states, {
 		repository: 'same', commit: 'same', index: 'same', question: 'same',
-		...(!before && { 'model-input': 'same', 'tool-policy': 'same' }),
+		...(!before && { 'model-input': 'same', 'tool-policy': 'same', 'built-in-input': 'same', 'personal-rule': 'ready' }),
 		saved: state === 'different' || state === 'unavailable' ? 'different' : 'same',
 		identity: state === 'unavailable' ? 'different' : 'same', 'input-0': state,
 	});

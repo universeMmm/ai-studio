@@ -30,8 +30,10 @@ const heading = '# 每月记录\n' + chart;
 const revised = '# 每月用量\n' + chart;
 const formula = 'sum([12, 15, 18])';
 const note = '以工作日为单位。';
-const draft = '草稿校验词 NOTEBOOK_LOCAL_DRAFT\n' + note;
-const correctedDraft = draft + '\n不含节假日。';
+// Edits to previously single-line cells use the platform's model EOL.
+// Keep the persisted fixture LF-only and compare the actual draft exactly.
+const draft = '草稿校验词 NOTEBOOK_LOCAL_DRAFT' + os.EOL + note;
+const correctedDraft = draft + os.EOL + '不含节假日。';
 const inserted = 'days = [12, 15, 18]';
 const lines = source => source.split(/(?<=\n)/);
 const fixture = {
@@ -595,7 +597,7 @@ async function watchNotebook(file, expected = original) {
 
 async function dirtyDelete() {
 	const file = files.draftDelete;
-	const codeDraft = '# NOTEBOOK_LOCAL_DRAFT\n' + formula;
+	const codeDraft = '# NOTEBOOK_LOCAL_DRAFT' + os.EOL + formula;
 	const unchanged = await watchNotebook(file);
 	await driver.evaluate((d, name) => d.resolve(name), file);
 	const saved = await driver.evaluate(d => d.state());

@@ -120,7 +120,7 @@ async function run() {
 	const editor = page.locator('.studio-thread .chat-input-container .monaco-editor[role=code]:visible').last();
 	await editor.locator('textarea:visible, .native-edit-context:visible').first().focus();
 	await page.keyboard.insertText(draft);
-	await editor.getByText(draft).waitFor();
+	await editor.locator('.view-lines').getByText(draft).waitFor();
 	for (const [theme, name] of themes) {
 		await page.evaluate(async name => {
 			const base = location.href.split('/out/')[0] + '/out/vs/';
@@ -134,7 +134,7 @@ async function run() {
 			await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, size);
 			await frame();
 			for (const kind of ['add', 'model']) { await sample(kind, theme, size[0]); }
-			await editor.getByText(draft).waitFor();
+			await editor.locator('.view-lines').getByText(draft).waitFor();
 		}
 	}
 	assert.equal(report.requests, 0);

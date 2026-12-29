@@ -19,6 +19,7 @@ import { IModelService } from '../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { syntaxChunkFile } from '../../../../platform/ai/browser/indexSyntax.js';
 import { isSensitiveFile } from '../../../../platform/ai/common/sensitiveFiles.js';
+import { physicalFile } from '../../../../platform/ai/common/physicalFile.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
@@ -225,7 +226,7 @@ export class StudioCallGraph extends Disposable {
 		this.watchers.add(CallHierarchyProviderRegistry.onDidChange(() => {
 			if (!CallHierarchyProviderRegistry.all(model).includes(provider)) { this.invalidate(); }
 		}));
-		const canonicalRoot = await this.files.realpath(root);
+		const canonicalRoot = await physicalFile(this.files, root);
 		if (!canonicalRoot) { return empty('unsupported'); }
 		let truncated = false;
 		const checked = new Map<string, boolean>();
@@ -234,7 +235,7 @@ export class StudioCallGraph extends Disposable {
 			const key = uri.toString();
 			if (!checked.has(key)) {
 				if (checked.size >= maxFiles) { truncated = true; return false; }
-				const real = await this.files.realpath(uri);
+				const real = await physicalFile(this.files, uri);
 				checked.set(key, !!real && isEqual(real, joinPath(canonicalRoot, relativePath(root, uri)!)));
 			}
 			return checked.get(key);

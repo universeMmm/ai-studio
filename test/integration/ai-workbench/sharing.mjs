@@ -270,7 +270,7 @@ async function send(page, kind) {
 	const input = thread(page).locator('.interactive-input-part .monaco-editor[role=code]:visible').last();
 	await input.locator('textarea:visible, .native-edit-context:visible').first().focus();
 	await page.keyboard.insertText(turns[kind][0]);
-	await input.getByText(turns[kind][0].split('\n')[0]).waitFor();
+	await input.locator('.view-lines').getByText(turns[kind][0].split('\n')[0]).waitFor();
 	turn = { kind, posts: 0 };
 	await page.keyboard.press('Enter');
 	if (kind === 'cancel') {
@@ -356,7 +356,7 @@ async function history() {
 	const restored = await driver.evaluate(d => d.history());
 	assert.deepEqual(restored.map(r => r.references), [1, 1, 0, 0]);
 	assert.equal(restored[2].cancelled, true);
-	assert.deepEqual(restored.map(r => r.prompt.split('\n')[0]), ['piece', 'full', 'cancel', 'revise'].map(kind => turns[kind][0].split('\n')[0]));
+	assert.deepEqual(restored.map(r => r.prompt.split(/\r?\n/)[0]), ['piece', 'full', 'cancel', 'revise'].map(kind => turns[kind][0].split(/\r?\n/)[0]));
 	report.checks.push('After restarting both windows the same four turns, cancellation and two reference pointers survived in order.');
 	return source;
 }

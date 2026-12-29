@@ -435,7 +435,7 @@ async function exercise() {
 	await capture('example');
 	await page.keyboard.press('Escape');
 	await page.locator('.studio-example:focus').waitFor();
-	await editor.getByText(draft).waitFor();
+	await editor.locator('.view-lines').getByText(draft).waitFor();
 	report.offline = await observer.evaluate(stop => stop());
 	await observer.dispose();
 	assert.deepEqual(report.offline, { tools: 0, writes: 0, agentSteps: 0 });
@@ -449,7 +449,7 @@ async function exercise() {
 	assert.equal(await page.getByText('搜索项目文件').count(), 0);
 	await page.keyboard.press('Escape');
 	await page.locator('.studio-settings-editor:visible').waitFor({ state: 'hidden' });
-	await editor.getByText(draft).waitFor();
+	await editor.locator('.view-lines').getByText(draft).waitFor();
 	await page.locator('.studio-setup').focus();
 	await page.keyboard.press('Enter');
 	const field = label => page.getByLabel(label, { exact: true });
@@ -481,7 +481,7 @@ async function exercise() {
 	await page.keyboard.press(process.platform === 'darwin' ? 'Meta+w' : 'Control+w');
 	await page.locator('.studio-welcome:visible').waitFor();
 	await page.locator('.studio-setup').waitFor({ state: 'hidden' });
-	await editor.getByText(draft).waitFor();
+	await editor.locator('.view-lines').getByText(draft).waitFor();
 	await capture('ready');
 	const picker = page.locator('.studio-model-picker .model-picker-name:visible').last();
 	await picker.click();
@@ -605,7 +605,7 @@ async function exercise() {
 	await excerptText.waitFor({ state: 'hidden' });
 	await typing.focus();
 	await page.keyboard.insertText(excerptPrompt);
-	await editor.getByText(excerptPrompt).waitFor();
+	await editor.locator('.view-lines').getByText(excerptPrompt).waitFor();
 	const send = page.locator('.studio-thread .chat-execute-toolbar .action-item:not(.disabled) .codicon-arrow-up:visible');
 	await send.click();
 	await page.getByText(excerptReply, { exact: false }).last().waitFor();
@@ -675,7 +675,7 @@ async function exercise() {
 	assert.equal(await controls.locator('.studio-execution-readonly').isChecked(), true);
 	await supplement.press('Escape');
 	await page.keyboard.insertText('保留下一轮草稿');
-	await editor.getByText('保留下一轮草稿').waitFor();
+	await editor.locator('.view-lines').getByText('保留下一轮草稿').waitFor();
 	assert.equal(await supplement.inputValue(), '只读');
 	await capture('paused');
 	await (await app.browserWindow(page)).evaluate(w => w.setSize(600, 440));
@@ -692,7 +692,7 @@ async function exercise() {
 		pauseMs: paused - pauseRequested, pauseHoldMs: boundaryReleased - pauseRequested, resumeMs: performance.now() - resumed,
 	} });
 	await controls.waitFor({ state: 'hidden' });
-	await editor.getByText('保留下一轮草稿').waitFor();
+	await editor.locator('.view-lines').getByText('保留下一轮草稿').waitFor();
 	assert.equal((await fs.stat(firstPath, { bigint: true })).mtimeNs, firstStat.mtimeNs);
 	assert.equal(await fs.readFile(firstPath, 'utf8'), 'first.txt');
 	assert.ok(!(await fs.readdir(workspace)).includes('second.txt'));
@@ -894,7 +894,7 @@ async function exercise() {
 	await retryDialog.locator('.studio-retry-undo').waitFor();
 	await page.keyboard.press('Escape');
 	await retryDialog.waitFor({ state: 'hidden' });
-	await editor.getByText('这段草稿不参与重试').waitFor();
+	await editor.locator('.view-lines').getByText('这段草稿不参与重试').waitFor();
 	await openRetry();
 	await retryDialog.locator('.studio-retry-remove').click();
 	await retryDialog.locator('.studio-retry-undo').waitFor();
@@ -904,7 +904,7 @@ async function exercise() {
 	await retryDialog.waitFor({ state: 'hidden' });
 	await page.getByText(readOnlyReply, { exact: false }).last().waitFor();
 	await controls.waitFor({ state: 'hidden' });
-	await editor.getByText('这段草稿不参与重试').waitFor();
+	await editor.locator('.view-lines').getByText('这段草稿不参与重试').waitFor();
 	assert.deepEqual(report.requests.slice(priorCount), ['read-only retry without selection']);
 	await page.locator('.studio-review:visible').click();
 	await inspector.locator('.studio-inspector-metric').filter({ hasText: '本轮输入' }).click();
@@ -1008,10 +1008,10 @@ async function exercise() {
 	report.checks.push('Read-only preview replaces a file with the chosen columns');
 	await typing.focus();
 	await page.keyboard.insertText(retryDraft);
-	await editor.getByText(retryDraft).waitFor();
+	await editor.locator('.view-lines').getByText(retryDraft).waitFor();
 	await send.click();
 	await page.getByText('检查连接', { exact: true }).first().waitFor();
-	await editor.getByText(retryDraft).waitFor();
+	await editor.locator('.view-lines').getByText(retryDraft).waitFor();
 	await attached.waitFor();
 	assert.equal(report.requests.filter(request => request === 'rejected').length, 1);
 	await capture('recovered');
@@ -1031,12 +1031,12 @@ async function exercise() {
 	const next = '这是下一条消息';
 	await typing.focus();
 	await page.keyboard.insertText(next);
-	await editor.getByText(next).waitFor();
+	await editor.locator('.view-lines').getByText(next).waitFor();
 	await Promise.race([pending.promise, new Promise((_, reject) => setTimeout(() => reject(new Error('Missing delayed request')), 6000).unref())]);
 	release.resolve();
 	await stop.waitFor({ state: 'hidden' });
 	await page.getByText('检查连接', { exact: true }).filter({ visible: true }).last().waitFor();
-	await editor.getByText(next).waitFor();
+	await editor.locator('.view-lines').getByText(next).waitFor();
 	assert.equal(await attached.count(), 0);
 	report.checks.push('Delayed failure does not overwrite newer typing');
 	await page.locator('.studio-new-button').click();

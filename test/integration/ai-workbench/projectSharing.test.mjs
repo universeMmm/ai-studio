@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
@@ -16,7 +16,8 @@ test('Git exposes only project preferences in Studio state directories', async t
 	// Do not inherit any repository, index, hook, global config or excludes path.
 	const env = {
 		PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: cwd, XDG_CONFIG_HOME: cwd,
-		GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1',
+		// Git for Windows rejects Node's Win32 NUL device spelling as a path.
+		GIT_CONFIG_GLOBAL: join(cwd, '.git', 'no-global-config'), GIT_CONFIG_NOSYSTEM: '1',
 	};
 	const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: 'pipe' });
 	git('init', '--quiet');

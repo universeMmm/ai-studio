@@ -9,7 +9,8 @@ import path from 'node:path';
 import { launchDesktop } from '../ai-index/desktop.mjs';
 import { workbenchFsPath } from './paths.mjs';
 
-const out = '.build/ai-workflows';
+const background = process.env.VSCODE_TEST_BACKGROUND === '1';
+const out = background ? '.build/ai-workflows-background' : '.build/ai-workflows';
 const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'studio-workflows-')));
 const workspace = path.join(tmp, '示例项目');
 const profile = path.join(tmp, 'profile');
@@ -42,7 +43,7 @@ const failure = {
 	],
 };
 const report = {
-	platform: process.platform, arch: process.arch, pass: false, checks: {}, screenshots: [], states: {}, modelRequests: 0,
+	platform: process.platform, arch: process.arch, background, pass: false, checks: {}, screenshots: [], states: {}, modelRequests: 0,
 	scope: 'Development Electron, isolated trusted project, actual disk and approval dialogs. The first launch pauses at one completed checkpoint after the real storage flush.',
 };
 let app, page, win, driver, stage = 'setup';
@@ -104,8 +105,10 @@ async function launch(hold) {
 	await page.locator('.studio-new-button:visible').waitFor({ timeout: 60000 });
 	win = await app.browserWindow(page);
 	await resize(1250, 800);
-	await win.evaluate(w => { w.show(); w.focus(); });
-	await page.bringToFront();
+	if (!background) {
+		await win.evaluate(w => { w.show(); w.focus(); });
+		await page.bringToFront();
+	}
 	driver = await page.evaluateHandle(async hold => {
 		const base = location.href.split('/out/')[0] + '/out/vs/';
 		const [{ WorkbenchContributionsRegistry }, { IStudioWorkflows }, { IStorageService }, { ICommandService }, { IEditorService },
@@ -166,9 +169,16 @@ async function selectFile(file) {
 	await page.locator('.studio-nav-brand:visible').press('Enter');
 	const action = page.getByRole('menuitem', { name: '项目工作流…', exact: true });
 	await action.waitFor();
-	const bounds = await action.boundingBox();
-	await page.mouse.move(bounds.x + 12, bounds.y + bounds.height / 2, { steps: 4 });
-	await action.click();
+	// Keep the menu's own list focus. Pointer movement from the title bar
+	// can otherwise dismiss a freshly opened keyboard menu on X11.
+	const widget = page.locator('.action-widget:visible .monaco-list');
+	await widget.press('Home');
+	const rows = widget.locator('[role="menuitem"]');
+	const index = await rows.evaluateAll(nodes => nodes.findIndex(n => n.getAttribute('aria-label') === '项目工作流…'));
+	assert.ok(index >= 0);
+	for (let i = 0; i < index; i++) { await page.keyboard.press('ArrowDown'); }
+	await action.and(widget.locator('.focused')).waitFor();
+	await page.keyboard.press('Enter');
 	const picker = page.locator('.quick-input-widget:visible');
 	await picker.locator('.quick-input-title').filter({ hasText: '选择项目工作流' }).waitFor();
 	await picker.locator('.monaco-list-row:visible').filter({ hasText: file }).first().click();
@@ -270,9 +280,11 @@ try {
 	assert.deepEqual(await identity(source), edited);
 	report.checks.cancelledAtCheckpoint = true;
 
-	phase('restart');
-	await close();
-	await launch(false);
+	if (!background) {
+		phase('restart');
+		await close();
+		await launch(false);
+	}
 	await show('cancelled', committed);
 	assert.equal(await diff().count(), 0);
 	assert.deepEqual(await identity(source), edited);
@@ -281,8 +293,8 @@ try {
 	await page.locator('.monaco-workbench.vs-dark').waitFor();
 	await resize(600, 620);
 	await show('cancelled', committed);
-	await capture('restored-dark-600');
-	report.checks.noReplayOnLaunch = true;
+	await capture(background ? 'cancelled-dark-600' : 'restored-dark-600');
+	if (!background) { report.checks.noReplayOnLaunch = true; }
 
 	phase('decline resume');
 	const resume = view().locator('button.studio-workflow-resume:enabled');
@@ -351,6 +363,10 @@ try {
 		report.checks[execute ? 'sandboxCommand' : 'declineCommand'] = true;
 	}
 	assert.equal(report.modelRequests, 0);
+	if (background) {
+		report.window = await win.evaluate(w => ({ visible: w.isVisible(), focused: w.isFocused(), focusable: w.isFocusable() }));
+		assert.deepEqual(report.window, { visible: false, focused: false, focusable: false });
+	}
 	report.pass = true;
 } catch (error) {
 	report.failure = {
@@ -358,6 +374,7 @@ try {
 		type: error.name === 'TimeoutError' ? 'timeout' : error.code === 'ERR_ASSERTION' ? 'assertion' : 'runtime',
 	};
 	report.last = await driver?.evaluate(d => d.current()?.status).catch(() => undefined);
+	if (background) { console.error(error.stack); }
 	if (page) { await inspector().screenshot({ path: path.join(out, 'failure.png'), scale: 'css', timeout: 1500 }).catch(() => {}); }
 	process.exitCode = 1;
 } finally {

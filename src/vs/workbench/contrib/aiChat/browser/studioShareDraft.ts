@@ -12,6 +12,7 @@ import { basename, dirname, extname, isEqual } from '../../../../base/common/res
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localArtifactPath } from '../../../../platform/ai/common/artifactVersions.js';
+import { physicalFile } from '../../../../platform/ai/common/physicalFile.js';
 import { buildShareDocument, deletedShareSource, redactShareText, shareText } from '../../../../platform/ai/common/shareDocument.js';
 import { maxShareBytes } from '../../../../platform/ai/common/shareZip.js';
 import type { StudioShareDraft, StudioShareFormat, StudioShareItem, StudioSharePhase } from '../../../../platform/ai/common/studioShare.js';
@@ -141,7 +142,7 @@ export class StudioShareSelection extends Disposable implements StudioShareDraft
 	}
 
 	private async write(target: URI, data: VSBuffer, revision: number, token: CancellationToken, progress: (phase: StudioSharePhase) => void): Promise<void> {
-		const folder = await this.files.realpath(dirname(target));
+		const folder = await physicalFile(this.files, dirname(target));
 		if (!folder || !localArtifactPath(folder) || await this.files.exists(target)) { throw new ExpectedError('请选择可写目录中的新文件名，已有文件不会被覆盖。'); }
 		const output = URI.joinPath(folder, basename(target));
 		const temp = URI.joinPath(folder, '.studio-' + generateUuid() + '.tmp');
@@ -162,7 +163,7 @@ export class StudioShareSelection extends Disposable implements StudioShareDraft
 			staged = false;
 			try {
 				this.check(token, revision);
-				if (stat.size !== data.byteLength || !isEqual(await this.files.realpath(output), output)) { throw new ExpectedError('无法核对导出的文件。'); }
+				if (stat.size !== data.byteLength || !isEqual(await physicalFile(this.files, output), output)) { throw new ExpectedError('无法核对导出的文件。'); }
 				this.check(token, revision);
 			} catch (error) {
 				// A late deletion or cancellation must not leave a revoked export. Never

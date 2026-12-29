@@ -12,6 +12,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { isLocation } from '../../../../editor/common/languages.js';
 import type { IModelService } from '../../../../editor/common/services/model.js';
 import { artifactDigest, localArtifactPath, validArtifactBytes } from '../../../../platform/ai/common/artifactVersions.js';
+import { samePhysicalFile } from '../../../../platform/ai/common/physicalFile.js';
 import type { InputRecord } from '../../../../platform/ai/common/inputRecord.js';
 import { deletedShareSource, shareText } from '../../../../platform/ai/common/shareDocument.js';
 import type { IStudioArtifacts, StudioArtifact } from '../../../../platform/ai/common/studioArtifacts.js';
@@ -99,12 +100,12 @@ function attachment({ entry, original }: RetrySource, label: string, host: Input
 		if (uri) {
 			const root = host.workspace.getWorkspaceFolder(uri);
 			if (!localArtifactPath(uri) || !root || original.root !== hash(root.uri.toString()) || original.resource !== hash(uri.toString())
-				|| !isEqual(await host.files.realpath(uri), uri) || host.copies.isDirty(uri)) { throw failed(); }
+				|| !await samePhysicalFile(host.files, uri) || host.copies.isDirty(uri)) { throw failed(); }
 		}
 		if (entry.kind === 'image') {
 			for (const { reference } of entry.references ?? []) {
 				if (!URI.isUri(reference) || !localArtifactPath(reference) || !host.workspace.getWorkspaceFolder(reference)
-					|| !isEqual(await host.files.realpath(reference), reference) || !(await host.files.stat(reference)).isFile) { throw failed(); }
+					|| !await samePhysicalFile(host.files, reference) || !(await host.files.stat(reference)).isFile) { throw failed(); }
 			}
 		}
 		let body: string | undefined;

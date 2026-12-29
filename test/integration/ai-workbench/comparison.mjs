@@ -37,9 +37,11 @@ async function resize(width, height) {
 }
 
 async function theme(value) {
-	const switcher = page.locator('.studio-theme-button[data-target-theme=' + value + ']');
-	if (await switcher.count()) { await switcher.click(); }
+	const switcher = page.locator('.studio-theme-button:not([aria-busy="true"])');
+	await switcher.waitFor();
+	if (await switcher.getAttribute('data-target-theme') === value) { await switcher.press('Enter'); }
 	await page.locator('.monaco-workbench.studio-' + value).waitFor();
+	await switcher.waitFor();
 	await settle();
 }
 
@@ -412,7 +414,7 @@ async function inspect() {
 		}
 	}
 	if (!before) { await exercise(); }
-	await input.getByText(draft).waitFor();
+	await input.locator('.view-lines').getByText(draft).waitFor();
 	report.offline = await observer.evaluate(stop => stop());
 	await observer.dispose();
 	assert.deepEqual(report.offline, { projectOperations: 0, agentSteps: 0, modelCalls: 0 });

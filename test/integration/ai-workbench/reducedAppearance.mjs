@@ -83,7 +83,7 @@ try {
 	const editor = page.locator('.studio-thread .interactive-input-part .monaco-editor[role="code"]:visible').last();
 	await editor.locator('textarea:visible, .native-edit-context:visible').first().focus();
 	await page.keyboard.insertText(draft);
-	await editor.getByText(draft).waitFor();
+	await editor.locator('.view-lines').getByText(draft).waitFor();
 	const paint = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 	for (const theme of ['light', 'dark']) {
 		if (theme === 'dark') {
@@ -125,7 +125,7 @@ try {
 				}
 				await page.keyboard.press('Escape');
 				await modal.waitFor({ state: 'hidden' });
-				await editor.getByText(draft).waitFor();
+				await editor.locator('.view-lines').getByText(draft).waitFor();
 				await paint();
 				sample.draftPreserved = true;
 				sample.editorFocused = await editor.evaluate(element => element.contains(document.activeElement));

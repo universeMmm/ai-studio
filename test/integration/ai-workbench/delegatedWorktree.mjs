@@ -320,7 +320,7 @@ async function scenario(mode) {
 	const input = thread().locator('.interactive-input-part .monaco-editor[role="code"]:visible').last();
 	await input.locator('textarea:visible, .native-edit-context:visible').first().focus();
 	await page.keyboard.insertText(turn.prompt);
-	await input.getByText(turn.prompt).waitFor();
+	await input.locator('.view-lines').getByText(turn.prompt).waitFor();
 	await page.keyboard.press('Enter');
 
 	const card = thread().locator('.chat-confirmation-widget2:visible');

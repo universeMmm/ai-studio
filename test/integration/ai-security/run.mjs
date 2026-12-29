@@ -33,6 +33,10 @@ globalThis.vscode = { ipcRenderer: { async invoke(channel) {
 	assert.equal(channel, 'vscode:ai-studio:sandboxContext');
 	const context = await createAICommandSandboxContext(repo, fixtureHome, directory);
 	contexts.push(context);
+	if (process.platform === 'linux') {
+		assert.match(context.tempDir, /^\/[\w./-]+$/);
+		assert.ok(Buffer.byteLength(join(context.tempDir, 'claude-socks-0123456789abcdef.sock')) < 108);
+	}
 	return context;
 } } };
 const report = await beginSuite('native');

@@ -250,7 +250,7 @@ async function send(stage, prompt, answer, source) {
 	const editor = page.locator('.studio-thread .interactive-input-part .monaco-editor[role="code"]:visible').last();
 	await editor.locator('textarea:visible, .native-edit-context:visible').first().focus();
 	await page.keyboard.insertText(prompt);
-	await editor.getByText(prompt).waitFor();
+	await editor.locator('.view-lines').getByText(prompt).waitFor();
 	const turn = { stage, prompt, batches: 0, offsets: [0, 0], markerBatches: {}, sent: performance.now() };
 	current = turn;
 	await page.keyboard.press('Enter');

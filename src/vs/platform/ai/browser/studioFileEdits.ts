@@ -5,7 +5,6 @@
 
 import { VSBuffer } from '../../../base/common/buffer.js';
 import type { IDisposable } from '../../../base/common/lifecycle.js';
-import { isWindows } from '../../../base/common/platform.js';
 import { extUri } from '../../../base/common/resources.js';
 import { hasKey } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
@@ -15,9 +14,8 @@ import { createDecorator } from '../../instantiation/common/instantiation.js';
 import type { DiffHunk, NotebookCellChange } from '../common/aiTypes.js';
 import { getAIStudioIpcRenderer } from '../common/desktopIpc.js';
 import type { ExternalFileTarget } from '../common/externalFileAccess.js';
-import { nativeFilePlatform, type NativeFileRequest } from '../common/nativeFileRequest.js';
+import type { NativeFileRequest } from '../common/nativeFileRequest.js';
 import type { NativeFileExpected, NativeFileParentResult, NativeFileResult, NativeFileRevision } from '../common/nativeFileTypes.js';
-import { isWindowsFileRoot } from '../common/windowsFilePath.js';
 import type { TeamRequester } from '../common/teamSubagents.js';
 
 export const IStudioFileEdits = createDecorator<IStudioFileEdits>('aiStudioFileEdits');
@@ -116,13 +114,7 @@ export class StudioFileChanged extends Error { }
 export class StudioFileDenied extends Error { }
 export const fileAlreadyExistsMessage = localize('studio.fileAlreadyExists', '路径已存在，未覆盖原文件。');
 
-// The disk provider can supply a native path in URI.path. Rebuild a
-// Windows file URI so separators and the drive letter compare consistently.
-export function normalizeFileRealpath(resource: URI | undefined): URI | undefined {
-	if (!isWindows || !nativeFilePlatform || !resource || resource.scheme !== 'file') { return resource; }
-	if (resource.authority || resource.query || resource.fragment || !isWindowsFileRoot(resource.fsPath)) { return undefined; }
-	return URI.file(resource.fsPath);
-}
+export { normalizeFileRealpath } from '../common/physicalFile.js';
 
 type FileWrite = { expected: NativeFileExpected; bytes: Uint8Array };
 type FileRemoval = { remove: NativeFileRevision };

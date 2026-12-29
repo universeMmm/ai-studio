@@ -113,7 +113,7 @@ function setNpmrcConfig(dir: string, env: NodeJS.ProcessEnv) {
 	// Use our bundled node-gyp version
 	env['npm_config_node_gyp'] =
 		process.platform === 'win32'
-			? path.join(import.meta.dirname, 'gyp', 'node_modules', '.bin', 'node-gyp.cmd')
+			? path.join(import.meta.dirname, '..', '..', 'node_modules', '.bin', 'node-gyp.cmd')
 			: path.join(import.meta.dirname, 'gyp', 'node_modules', '.bin', 'node-gyp');
 
 	// Force node-gyp to use process.config on macOS

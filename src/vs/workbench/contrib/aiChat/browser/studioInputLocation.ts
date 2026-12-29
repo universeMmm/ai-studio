@@ -28,6 +28,7 @@ import { localRuleBinding, projectSettingsBinding, projectTemplateBinding, submi
 import { getToolRule } from '../../../../platform/ai/common/toolPermissions.js';
 import { baselineFailureMessage } from '../../../../platform/ai/common/turnBaseline.js';
 import { explicitWorkspacePaths } from '../../../../platform/ai/common/workspaceTargets.js';
+import { normalizeFileRealpath } from '../../../../platform/ai/common/physicalFile.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { IInstantiationService, type ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
@@ -96,7 +97,9 @@ async function originalLocation(accessor: ServicesAccessor, uri: URI, root: URI,
 	const copies = accessor.get(IWorkingCopyService);
 	const [real, folder] = await Promise.all([files.realpath(uri), files.realpath(root)]);
 	if (!real || !folder) { return { warning: missing }; }
-	if (lifetime.isDisposed || real.scheme !== 'file' || isSensitiveFile(real.fsPath) || !isEqualOrParent(real, folder)) { return; }
+	const resolved = normalizeFileRealpath(real);
+	const base = normalizeFileRealpath(folder);
+	if (lifetime.isDisposed || !resolved || !base || resolved.scheme !== 'file' || isSensitiveFile(resolved.fsPath) || !isEqualOrParent(resolved, base)) { return; }
 	if (source.kind === 'retrieval') {
 		if (source.snippet === undefined || !selection || (await files.stat(real)).size > 4 * 1024 * 1024 || lifetime.isDisposed) { return; }
 		const ref = await resolver.createModelReference(uri);

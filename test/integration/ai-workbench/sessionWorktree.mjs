@@ -299,7 +299,7 @@ async function send(page, stage) {
 	const input = thread(page).locator('.interactive-input-part .monaco-editor[role="code"]:visible').last();
 	await input.locator('textarea:visible, .native-edit-context:visible').first().focus();
 	await page.keyboard.insertText(turns[stage].prompt);
-	await input.getByText(turns[stage].prompt).waitFor();
+	await input.locator('.view-lines').getByText(turns[stage].prompt).waitFor();
 	assert.equal(pending.has(stage), false);
 	pending.set(stage, 0);
 	await page.keyboard.press('Enter');

@@ -291,7 +291,7 @@ async function send(page, stage) {
 	const input = thread(page).locator('.interactive-input-part .monaco-editor[role="code"]:visible').last();
 	await input.locator('textarea:visible, .native-edit-context:visible').first().focus();
 	await page.keyboard.insertText(turns[stage][0]);
-	await input.getByText(turns[stage][0]).waitFor();
+	await input.locator('.view-lines').getByText(turns[stage][0]).waitFor();
 	if (page === home) {
 		const withSource = ['whole', 'reuse', 'excerpt', 'edit', 'reread', 'full', 'limited', 'latest', 'same', 'pruned', 'surviving'];
 		assert.equal(await attached().count(), withSource.includes(stage) ? 1 : 0);

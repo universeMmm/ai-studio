@@ -145,7 +145,7 @@ async function keyboard() {
 	await press(process.platform === 'darwin' ? 'Meta+l' : 'Control+l');
 	await editor.locator('.view-lines').waitFor();
 	await page.keyboard.insertText(draft);
-	await editor.getByText(draft).waitFor();
+	await editor.locator('.view-lines').getByText(draft).waitFor();
 	await press('Tab');
 	const add = '.studio-composer-leading > .codicon-add';
 	await page.locator(add + ':focus').waitFor();
@@ -178,7 +178,7 @@ async function keyboard() {
 	}));
 	await press('Escape');
 	await page.locator('.studio-example:focus').waitFor();
-	await editor.getByText(draft).waitFor();
+	await editor.locator('.view-lines').getByText(draft).waitFor();
 	report.checks.push('Read the offline example, toggled its selection, tabbed to comparison and escaped to the opener with the draft intact.');
 	assert.match(report.dialog.backdrop, /^rgb\(/);
 	assert.equal(report.dialog.overflow, 0);
@@ -195,7 +195,7 @@ async function keyboard() {
 		await press('Escape');
 		await page.locator(selector).waitFor({ state: 'hidden' });
 	}
-	await editor.getByText(draft).waitFor();
+	await editor.locator('.view-lines').getByText(draft).waitFor();
 	const side = '.studio-window-button[aria-pressed]';
 	await activate(side);
 	await page.locator('.studio-session-navigation:visible').waitFor();
@@ -204,7 +204,7 @@ async function keyboard() {
 	await page.locator('.studio-new-button:visible').focus();
 	await press('F6');
 	await page.locator('.studio-session-navigation:visible').waitFor({ state: 'hidden' });
-	await editor.getByText(draft).waitFor();
+	await editor.locator('.view-lines').getByText(draft).waitFor();
 	await activate(side);
 	await page.locator('.studio-session-navigation:visible').waitFor();
 	await activate('.studio-review');
@@ -217,7 +217,7 @@ async function keyboard() {
 	if (await page.locator('.studio-session-navigation:visible').count()) { await activate(side); }
 	await page.locator('.studio-session-navigation:visible').waitFor({ state: 'hidden' });
 	await press(process.platform === 'darwin' ? 'Meta+l' : 'Control+l');
-	await editor.getByText(draft).waitFor();
+	await editor.locator('.view-lines').getByText(draft).waitFor();
 	await shot('zoom-returned');
 	report.checks.push('Opened project navigation and review, then returned to the unsent draft.');
 	await activate('.studio-review');
@@ -238,7 +238,7 @@ async function keyboard() {
 	assert.ok(await page.locator('.studio-chat-editor:visible').evaluate(n => n.clientWidth >= 299));
 	await page.locator('.studio-inspector:visible').waitFor();
 	await resize(1250, 800, 2);
-	await editor.getByText(draft).waitFor();
+	await editor.locator('.view-lines').getByText(draft).waitFor();
 	await activate(side);
 	await page.locator('.studio-session-navigation:visible').waitFor();
 	await page.locator('.studio-inspector-close:visible').waitFor({ state: 'hidden' });

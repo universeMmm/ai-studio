@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15, windows-2022]
+        os: [ubuntu-22.04, "${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/native-acceptance-') && 'macos-15-intel' || 'macos-15' }}", windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -63,7 +63,9 @@ jobs:
           retention-days: 7
       - name: Test Linux package layout and metadata without installing packages
         if: runner.os == 'Linux'
-        run: node --test test/integration/ai-package/linux-*.test.mjs
+        run: |
+          npm ci --prefix build --ignore-scripts --no-audit --no-fund
+          node --test test/integration/ai-package/linux-*.test.mjs
       - run: npm run compile-check-ts-native
       - name: Run full AI regression
         if: runner.os != 'Windows'
@@ -95,7 +97,7 @@ jobs:
       INDEX_STRESS: ${{ (github.event_name == 'workflow_dispatch' && inputs.index_stress) || startsWith(github.head_ref || github.ref_name, 'codex/index-stress-') }}
       # Allow testing the new dispatch options before they reach the default
       # branch. Only a push to the opt-in namespace can enable this path.
-      SANDBOX: ${{ (github.event_name == 'workflow_dispatch' && (inputs.sandbox == matrix.os || (inputs.sandbox == 'both' && matrix.os != 'macos-15'))) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/native-acceptance-') && matrix.os != 'macos-15') }}
+      SANDBOX: ${{ (github.event_name == 'workflow_dispatch' && (inputs.sandbox == matrix.os || (inputs.sandbox == 'both' && matrix.os != 'macos-15'))) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/native-acceptance-') && !startsWith(matrix.os, 'macos-')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -103,7 +105,7 @@ jobs:
         # hosted image if the bundled SDK rejects that Windows build.
         os: >-
           ${{ fromJSON(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/native-acceptance-')
-            && '["ubuntu-22.04","macos-15","windows-2022","windows-2025"]'
+            && '["ubuntu-22.04","macos-15-intel","windows-2022","windows-2025"]'
             || inputs.sandbox == 'windows-2025' && '["ubuntu-22.04","macos-15","windows-2025"]'
             || '["ubuntu-22.04","macos-15","windows-2022"]') }}
     runs-on: ${{ matrix.os }}

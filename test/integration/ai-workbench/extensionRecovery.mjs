@@ -182,7 +182,7 @@ async function exercise() {
 	await page.locator('.studio-execution-controls:visible').waitFor({ state: 'hidden' });
 	await input.locator('textarea:visible, .native-edit-context:visible').first().focus();
 	await page.keyboard.insertText(draft);
-	await input.getByText(draft).waitFor();
+	await input.locator('.view-lines').getByText(draft).waitFor();
 	const session = await driver.evaluate(d => d.session());
 	assert.ok(session);
 	await setting('aiStudio.advancedMode', true);
@@ -268,7 +268,7 @@ async function exercise() {
 	await page.keyboard.press(process.platform === 'darwin' ? 'Meta+l' : 'Control+l');
 	await page.waitForFunction(d => d.focused(), driver);
 	await reply.waitFor();
-	await input.getByText(draft).waitFor();
+	await input.locator('.view-lines').getByText(draft).waitFor();
 	assert.equal(await driver.evaluate(d => d.session()), session);
 	assert.equal(report.requests, 1);
 	assert.equal(report.pageErrors, 0);

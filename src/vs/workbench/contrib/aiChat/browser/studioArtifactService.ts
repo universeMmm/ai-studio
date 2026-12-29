@@ -13,6 +13,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { artifactByteLimit, artifactCountLimit, artifactDigest, artifactFormat, artifactLocation, artifactStorageLimit, localArtifactPath, readArtifact, sameArtifact, validArtifactBytes } from '../../../../platform/ai/common/artifactVersions.js';
 import { IStudioArtifacts, type StudioArtifact, type StudioArtifactReceipt, type StudioArtifactTurn } from '../../../../platform/ai/common/studioArtifacts.js';
+import { physicalFile, normalizeFileRealpath } from '../../../../platform/ai/common/physicalFile.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
@@ -133,12 +134,12 @@ export class StudioArtifactService extends Disposable implements IStudioArtifact
 		const home = this.environment.workspaceStorageHome;
 		if (home.scheme !== 'file' || !isEqualOrParent(archive.address, home)) { throw new ExpectedError('本机产物目录不可用。'); }
 		if (create) { await this.files.createFolder(archive.address); }
-		const [base, folder] = await Promise.all([this.files.realpath(home), this.files.realpath(archive.address)]);
+		const [base, folder] = await Promise.all([physicalFile(this.files, home), physicalFile(this.files, archive.address)]);
 		if (!base || !folder || !isEqual(URI.joinPath(base, archive.address.path.slice(home.path.length + 1)), folder)) {
 			throw new ExpectedError('产物目录已变更，请检查本机存储。');
 		}
 		const path = URI.joinPath(folder, key + '.bin');
-		if (!create && !isEqual(await this.files.realpath(path), path)) { throw new ExpectedError('未找到此版本，请检查本机存储或打开当前文件。'); }
+		if (!create && !isEqual(await physicalFile(this.files, path), path)) { throw new ExpectedError('未找到此版本，请检查本机存储或打开当前文件。'); }
 		return path;
 	}
 
@@ -186,7 +187,7 @@ export class StudioArtifactService extends Disposable implements IStudioArtifact
 				if (!hunk.workspaceRoot || !hunk.relativePath || hunk.editorModel || hunk.external || hunk.notebook || hunk.kind === 'delete') { return Promise.resolve({}); }
 				const root = URI.file(hunk.workspaceRoot).toString();
 				const location = artifactLocation(root, hunk.relativePath);
-				if (!location || !isEqual(location, URI.file(hunk.filePath)) || this.workspace.getWorkspaceFolder(location)?.uri.toString() !== root) { return Promise.resolve({}); }
+				if (!location || !isEqual(location, normalizeFileRealpath(URI.file(hunk.filePath))) || this.workspace.getWorkspaceFolder(location)?.uri.toString() !== root) { return Promise.resolve({}); }
 				return publish({ toolCallId, name: basename(location), root, relativePath: hunk.relativePath, hunkId: hunk.id, source }, data);
 			},
 			image: (toolCallId, name, mime, data) => publish({ toolCallId, name, source: 'image' }, data, mime),
@@ -211,7 +212,7 @@ export class StudioArtifactService extends Disposable implements IStudioArtifact
 		const original = artifactLocation(item.root, item.relativePath);
 		if (!original || this.workspace.getWorkspaceFolder(original)?.uri.toString() !== item.root) { return undefined; }
 		try {
-			const [path, root] = await Promise.all([this.files.realpath(original), this.files.realpath(URI.parse(item.root))]);
+			const [path, root] = await Promise.all([physicalFile(this.files, original), physicalFile(this.files, URI.parse(item.root))]);
 			if (path && root && localArtifactPath(path) && isEqual(path, URI.joinPath(root, item.relativePath))
 				&& (await this.files.stat(path)).isFile && this.available(item) && this.workspace.getWorkspaceFolder(original)?.uri.toString() === item.root) { return original; }
 		} catch { /* The workspace file may have moved. Its version is independent. */ }
@@ -232,7 +233,7 @@ export class StudioArtifactService extends Disposable implements IStudioArtifact
 			throw new ExpectedError('请选择同格式的本机文件，避开敏感目录或可执行文件。');
 		}
 		const bytes = await this.read(item);
-		const parent = await this.files.realpath(dirname(target));
+		const parent = await physicalFile(this.files, dirname(target));
 		if (!parent || !localArtifactPath(parent) || !this.available(item)) { throw new ExpectedError('无法确认导出目录，请重新选择。'); }
 		const path = URI.joinPath(parent, basename(target));
 		try { await this.files.createFile(path, bytes, { overwrite: false }); }

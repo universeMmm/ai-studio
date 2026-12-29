@@ -541,10 +541,11 @@ async function verifyReview(state, configState = 'same') {
 		repository: 'same', commit: 'same', index: 'same', saved: 'same', identity: 'same', question: 'same',
 		...((!before || template) && { 'project-memory': state }),
 		...(!before && { 'model-input': configState === 'same' ? 'same' : 'unknown', 'tool-policy': configState === 'same' ? 'same' : 'unknown' }),
+		...(!before && { 'built-in-input': configState === 'same' ? 'same' : 'unknown' }),
 		...(template && !before && { 'project-template': configState }),
 		...(projectSettings && { 'project-settings': configState }),
 		...(personal && { 'user-memory': 'ready' }),
-		...(personalRule && { 'personal-rule': 'ready' }),
+		...((!before || personalRule) && { 'personal-rule': 'ready' }),
 	});
 	if (before) {
 		assert.match(await dialog().locator('.studio-start-context').innerText(), /未核验/);

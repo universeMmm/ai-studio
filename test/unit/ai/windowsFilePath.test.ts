@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { URI } from '../../../src/vs/base/common/uri.js';
 import { nativeFileOperation, normalizeFileRealpath, StudioFileDenied } from '../../../src/vs/platform/ai/browser/studioFileEdits.js';
 import { nativeFilePlatform, type NativeFileRequest } from '../../../src/vs/platform/ai/common/nativeFileRequest.js';
+import { physicalFile, samePhysicalFile } from '../../../src/vs/platform/ai/common/physicalFile.js';
 import { isWindowsFileRelative, isWindowsFileRoot, sameWindowsFilePath } from '../../../src/vs/platform/ai/common/windowsFilePath.js';
 import { nativeFileHelperName } from '../../../src/vs/platform/ai/node/nativeFile.js';
 
@@ -57,6 +58,11 @@ suite('Windows native file path rules', () => {
 		const file = normalizeFileRealpath(outer.with({ path: 'c:\\workspace\\乙\\src\\页面.ts' }));
 		assert.ok(root && file);
 		assert.equal(file.path, '/c:/workspace/乙/src/页面.ts');
+		const url = URI.file('C:\\workspace\\乙\\src\\页面.ts');
+		const provider = { realpath: async () => url.with({ path: 'C:\\workspace\\乙\\src\\页面.ts' }) };
+		assert.equal((await physicalFile(provider, url))?.path, file.path);
+		assert.equal(await samePhysicalFile(provider, url), true);
+		assert.equal(await samePhysicalFile(provider, URI.file('C:\\workspace\\乙\\SRC\\页面.ts')), false);
 		assert.equal(normalizeFileRealpath(outer.with({ path: '\\\\server\\share\\doc' })), undefined);
 		assert.equal(normalizeFileRealpath(outer.with({ fragment: 'part' })), undefined);
 		const prior = Object.getOwnPropertyDescriptor(globalThis, 'vscode');
@@ -76,6 +82,18 @@ suite('Windows native file path rules', () => {
 		} finally {
 			if (prior) { Object.defineProperty(globalThis, 'vscode', prior); }
 			else { Reflect.deleteProperty(globalThis, 'vscode'); }
+		}
+	});
+
+	test('physical source checks do not accept missing, redirected or nonlocal results', async () => {
+		const file = URI.file(process.platform === 'win32' ? 'C:\\workspace\\main.ts' : '/workspace/main.ts');
+		const same = (result?: URI) => samePhysicalFile({ realpath: async () => result }, file);
+		assert.equal(await same(file), true);
+		assert.equal(await same(), false);
+		for (const invalid of [file.with({ authority: 'remote' }), file.with({ query: 'q' }), file.with({ fragment: 'f' }),
+			file.with({ scheme: 'other' }), URI.joinPath(file, '../other.ts')]) {
+			assert.equal(await same(invalid), false);
+			assert.equal(await samePhysicalFile({ realpath: async () => undefined }, invalid), false);
 		}
 	});
 
