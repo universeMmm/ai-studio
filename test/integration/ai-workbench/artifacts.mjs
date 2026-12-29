@@ -578,7 +578,7 @@ async function restoreAndClear(result, peer) {
 	assert.ok((await fs.realpath(directory)).startsWith(profile + path.sep));
 	assert.match(v2.key, /^[0-9a-f-]{36}$/i);
 	const archive = path.join(directory, v2.key + '.bin');
-	assert.equal(await fs.realpath(archive), archive);
+	assert.equal(workbenchFsPath(await fs.realpath(archive)), archive);
 	assert.deepEqual(await fs.readFile(archive), Buffer.from(second));
 	// Same size and valid UTF-8, so only a digest check can detect this.
 	await fs.writeFile(archive, second.replace('15', '99'));

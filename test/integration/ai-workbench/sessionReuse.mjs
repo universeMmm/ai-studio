@@ -618,9 +618,12 @@ const reviewDialog = () => page.locator('dialog.studio-start-review:visible');
 const revealFile = () => inspector().locator('button.studio-source-reveal[aria-label*="main.ts"]');
 
 async function openReview(theme) {
-	if (theme && !await page.locator('.monaco-workbench.studio-' + theme).isVisible()) {
-		await page.locator('.studio-theme-button[data-target-theme=' + theme + ']:not([aria-busy=true])').click();
+	if (theme) {
+		const switcher = page.locator('.studio-theme-button:not([aria-busy=true])');
+		await switcher.waitFor();
+		if (await switcher.getAttribute('data-target-theme') === theme) { await switcher.press('Enter'); }
 		await page.locator('.monaco-workbench.studio-' + theme).waitFor();
+		await switcher.waitFor();
 	}
 	await inspector().locator('button.studio-turn-review').press('Enter');
 	await reviewDialog().waitFor();

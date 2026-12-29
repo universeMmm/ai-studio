@@ -190,7 +190,7 @@ async function query(file, expected, { line = 3, changed = false, keepPicker = f
 		attempts.push({ status: result.status, calls: result.calls.length });
 		// Provider registration can precede the initial project load. Later,
 		// the language server and workbench see independent notifications.
-		const loading = !report.queries.length && ['unavailable', 'failed', 'no-symbol'].includes(result.status);
+		const loading = !report.queries.length && ['unavailable', 'failed', 'no-symbol', 'empty'].includes(result.status);
 		if (!loading && result.status !== 'stale' && (!changed || JSON.stringify(sorted(pairs(result.calls))) === JSON.stringify(sorted(expected)))) { break; }
 		await delay(150);
 	} while (performance.now() - started < 12000);

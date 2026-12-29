@@ -220,9 +220,13 @@ async function candidates(trusted) {
 	const target = trusted ? '/project:review' : '/user:review';
 	for (let index = 0; index < 150; index++) {
 		const [label, detail] = await row.evaluate(el => [el.querySelector('.label-name').textContent, el.textContent]);
-		if (labels.has(label) && label === target) { break; }
+		if (labels.has(label) && label === target && ['/clear', '/user:clear', '/user:review'].every(key => labels.has(key))) { break; }
 		labels.set(label, detail);
 		await key('ArrowDown');
+		await page.waitForFunction(previous => {
+			const node = document.querySelector('.suggest-widget.visible .monaco-list-row.focused .label-name');
+			return node && node.textContent !== previous;
+		}, label);
 	}
 	assert.match(labels.get('/clear') ?? '', /内置/);
 	assert.match(labels.get('/user:clear') ?? '', /用户/);

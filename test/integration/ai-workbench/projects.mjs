@@ -243,7 +243,9 @@ const server = http.createServer(async (req, res) => {
 		const turn = messages.slice(messages.findLastIndex(m => m.role === 'user'));
 		const user = JSON.stringify(turn[0].content);
 		const tool = turn.findLast(m => m.role === 'tool');
-		const parser = parserCases.find(item => user.includes(JSON.stringify(item.prompt).slice(1, -1)));
+		// The Windows input editor serializes pasted multiline prompts with
+		// CRLF. Preserve the supplied bytes for the tool and disk assertions.
+		const parser = parserCases.find(item => user.replaceAll('\\r\\n', '\\n').includes(JSON.stringify(item.prompt).slice(1, -1)));
 		let delta;
 		if (attributionOnly) {
 			delta = attributionDelta(user, tools, turn);
@@ -2220,6 +2222,8 @@ async function branches() {
 	const compareSelection = async (dialog, active) => {
 		const button = dialog.getByRole('button', { name: '对比当前选区', exact: true });
 		const detail = dialog.locator('.studio-selection-difference');
+		assert.ok(await button.isVisible(), JSON.stringify(await dialog.locator('[data-part]').evaluateAll(rows =>
+			rows.map(row => [row.dataset.part, row.dataset.state]))));
 		await button.press('Space');
 		await detail.getByText('当前选区包含原选区').waitFor({ timeout: 15000 });
 		assert.deepEqual(await detail.locator('dd small').allInnerTexts(), ['7 字节', '15 字节']);

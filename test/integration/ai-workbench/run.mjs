@@ -1102,7 +1102,9 @@ async function exercise() {
 	await capture('reopened');
 	await page.keyboard.press(process.platform === 'darwin' ? 'Meta+w' : 'Control+w');
 	await sessions.filter({ hasText: '对照末行设置' }).first().click();
-	await history.locator('.studio-retry-comparison summary').click();
+	const restoredComparison = history.locator('details.studio-retry-comparison');
+	await restoredComparison.waitFor();
+	if (!await restoredComparison.evaluate(details => details.open)) { await restoredComparison.locator('summary').press('Enter'); }
 	await history.locator('.studio-retry-comparison').getByText('移除 · 选区').waitFor();
 	await history.getByRole('button', { name: '上一轮' }).click();
 	await history.getByText('第 2 / 3 轮', { exact: true }).waitFor();

@@ -31,8 +31,15 @@ export async function checkReviewAtZoom({ app, page, evidence, report }, dialog,
 		await page.locator('.monaco-workbench.hc-black').waitFor();
 		await zoom(2);
 		await page.waitForFunction(value => Math.abs(innerWidth * 2 - value) < 3, width);
-		await page.keyboard.press('Tab');
-		await dialog.locator(action + ':focus').waitFor();
+		// Personal rule and attachment checks can precede the disk action.
+		// Walk the real focus order and fail if the target is not reachable.
+		const focus = dialog.locator(action + ':focus');
+		const count = await dialog.locator('button:visible, summary:visible, [tabindex="0"]:visible').count();
+		for (let i = 0; i <= count; i++) {
+			await page.keyboard.press('Tab');
+			if (await focus.isVisible()) { break; }
+		}
+		assert.ok(await focus.isVisible(), 'Keyboard focus did not reach ' + action);
 		// The Electron compositor may still show the previous focus ring
 		// during the same frame in which Chromium updates activeElement.
 		await dialog.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));

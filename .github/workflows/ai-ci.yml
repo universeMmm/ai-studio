@@ -109,7 +109,7 @@ jobs:
             || inputs.sandbox == 'windows-2025' && '["ubuntu-22.04","macos-15","windows-2025"]'
             || '["ubuntu-22.04","macos-15","windows-2022"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Enable long checkout paths on Windows
         if: runner.os == 'Windows'
@@ -132,7 +132,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential g++ libssl-dev pkg-config python-is-python3 libx11-dev libxkbfile-dev libsecret-1-dev libkrb5-dev libgtk-3-0 libgbm1 libnss3 libasound2 xvfb xauth
+          sudo apt-get install -y build-essential g++ libssl-dev pkg-config python-is-python3 libx11-dev libxkbfile-dev libsecret-1-dev libkrb5-dev libgtk-3-0 libgbm1 libnss3 libasound2 xvfb xauth fonts-noto-cjk
       - name: Install Linux sandbox prerequisites
         if: runner.os == 'Linux' && env.SANDBOX == 'true'
         run: sudo apt-get install -y bubblewrap socat
@@ -345,6 +345,14 @@ jobs:
           --run src/vs/workbench/test/browser/treeview.test.ts
           --run src/vs/workbench/api/test/browser/extHostWebview.test.ts
           --run src/vs/workbench/contrib/webviewView/test/browser/webviewViewService.test.ts
+      - name: Check Studio home, navigation, composer and zoom on Windows
+        if: "!cancelled() && runner.os == 'Windows' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:home-layout
+      - name: Check Studio home, navigation, composer and zoom in Linux Electron
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" npm run test:ai:home-layout
       - name: Check Studio home, zoom, title bar and reduced effects in macOS windows
         if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
         timeout-minutes: 6

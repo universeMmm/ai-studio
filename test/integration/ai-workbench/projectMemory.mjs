@@ -545,7 +545,8 @@ async function verifyReview(state, configState = 'same') {
 		...(template && !before && { 'project-template': configState }),
 		...(projectSettings && { 'project-settings': configState }),
 		...(personal && { 'user-memory': 'ready' }),
-		...((!before || personalRule) && { 'personal-rule': 'ready' }),
+		...((!before || personalRule) && { 'personal-rule': configState === 'same' ? 'ready' : 'unknown' }),
+		...(!before && configState !== 'same' && { 'root-rule': 'unknown', 'session-rule': 'unknown' }),
 	});
 	if (before) {
 		assert.match(await dialog().locator('.studio-start-context').innerText(), /未核验/);

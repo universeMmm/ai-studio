@@ -720,10 +720,11 @@ export function createStartReviewView(container: HTMLElement, turn: number, canC
 		type: 'button', title: localize('studio.start.skillsHint', '仅在本机读取当时手动选择的项目技能文件。不会运行技能或发送请求。'),
 	}, localize('studio.start.skillsAction', '核对项目技能'));
 	const selectionPanel = $('.studio-selection-difference', { id: generateUuid(), role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' });
+	const compareLabel = localize('studio.selection.compare', '对比当前选区');
 	const compareSelection = $<HTMLButtonElement>('button.studio-start-compare', {
-		type: 'button', 'aria-expanded': 'false', 'aria-controls': selectionPanel.id,
+		type: 'button', 'aria-expanded': 'false', 'aria-controls': selectionPanel.id, 'aria-label': compareLabel,
 		title: localize('studio.selection.hint', '用编辑器里的当前选区对比同一文件的原选区，不发送代码。'),
-	}, localize('studio.selection.compare', '对比当前选区'), renderIcon(Codicon.chevronRight));
+	}, compareLabel, renderIcon(Codicon.chevronRight));
 	const disclosure = dom.append(dialog, $('section.studio-start-disclosure'));
 	const panel = $('.studio-start-contents', { id: generateUuid(), role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' });
 	const caption = $('small');

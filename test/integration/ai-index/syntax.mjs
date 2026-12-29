@@ -294,8 +294,12 @@ async function jump(records, name) {
 	await page.locator('.studio-review:visible').click();
 	await inspector.locator('.studio-inspector-metric').filter({ hasText: '本轮输入' }).click();
 	const { file, startLine, endLine, content } = target;
-	const button = inspector.locator('button.studio-source-location').filter({ hasText: '第 ' + startLine + '–' + endLine + ' 行 · 检索' })
-		.and(inspector.locator('button[aria-label*="' + file + '"]')).first();
+	const location = '第 ' + (startLine === endLine ? startLine : startLine + '–' + endLine) + ' 行 · 检索';
+	const button = inspector.locator('button.studio-source-reveal').filter({ hasText: location }).filter({ hasText: file }).first();
+	await inspector.locator('.studio-input-source').first().waitFor();
+	if (!await button.isVisible()) {
+		report.missingJump = { file, location, links: await inspector.locator('button.studio-source-reveal .studio-source-action').allTextContents() };
+	}
 	await button.press('Enter');
 	await page.waitForFunction(([d, file]) => d.selection()?.file === file, [driver, file]);
 	const selected = await driver.evaluate(d => d.selection());

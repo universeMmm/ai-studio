@@ -367,7 +367,7 @@ async function verifyReview(state) {
 		saved: state === 'different' || state === 'unavailable' ? 'different' : 'same',
 		identity: state === 'unavailable' ? 'different' : 'same', 'input-0': state,
 	});
-	const details = await dialog().locator('.studio-start-files').innerText();
+	const details = await dialog().locator('.studio-start-files').filter({ has: page.locator('[data-part="input-0"]') }).innerText();
 	assert.match(details, /PDF/);
 	if (!before) {
 		assert.match(details, /资料 1 · PDF 原件/);

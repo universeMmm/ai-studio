@@ -171,13 +171,14 @@ async function selectFile(file) {
 	await action.waitFor();
 	// Keep the menu's own list focus. Pointer movement from the title bar
 	// can otherwise dismiss a freshly opened keyboard menu on X11.
-	const widget = page.locator('.action-widget:visible .monaco-list');
-	await widget.press('Home');
-	const rows = widget.locator('[role="menuitem"]');
+	const menu = page.getByRole('menu', { name: 'AI Studio 菜单' });
+	await menu.waitFor();
+	await page.keyboard.press('Home');
+	const rows = menu.getByRole('menuitem');
 	const index = await rows.evaluateAll(nodes => nodes.findIndex(n => n.getAttribute('aria-label') === '项目工作流…'));
 	assert.ok(index >= 0);
 	for (let i = 0; i < index; i++) { await page.keyboard.press('ArrowDown'); }
-	await action.and(widget.locator('.focused')).waitFor();
+	await action.and(menu.locator('.focused')).waitFor();
 	await page.keyboard.press('Enter');
 	const picker = page.locator('.quick-input-widget:visible');
 	await picker.locator('.quick-input-title').filter({ hasText: '选择项目工作流' }).waitFor();
@@ -374,7 +375,7 @@ try {
 		type: error.name === 'TimeoutError' ? 'timeout' : error.code === 'ERR_ASSERTION' ? 'assertion' : 'runtime',
 	};
 	report.last = await driver?.evaluate(d => d.current()?.status).catch(() => undefined);
-	if (background) { console.error(error.stack); }
+	if (background || process.env.GITHUB_ACTIONS) { console.error(error.stack); }
 	if (page) { await inspector().screenshot({ path: path.join(out, 'failure.png'), scale: 'css', timeout: 1500 }).catch(() => {}); }
 	process.exitCode = 1;
 } finally {

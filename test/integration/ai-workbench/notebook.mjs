@@ -401,7 +401,9 @@ async function review(step, screenshot) {
 	} else {
 		assert.deepEqual(await driver.evaluate(d => d.preview()), [
 			{ source: step.operation === 'insert' ? '' : step.before, readOnly: true },
-			{ source: step.operation === 'delete' ? '' : step.source, readOnly: true },
+			// The left model preserves the live cell's EOL. NotebookEdit
+			// normalizes the proposed source to LF before diffing.
+			{ source: step.operation === 'delete' ? '' : step.source.replace(/\r\n?/g, '\n'), readOnly: true },
 		]);
 	}
 	assert.ok(await box.evaluate(node => [...node.querySelectorAll('button:not([hidden])')].every(button => {

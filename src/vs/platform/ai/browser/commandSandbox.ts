@@ -41,7 +41,10 @@ export async function withAICommandSandbox<T>(command: string, cwd: string, root
 		const bytes = new Uint8Array(options.command.length * 2);
 		const view = new DataView(bytes.buffer);
 		for (let i = 0; i < options.command.length; i++) { view.setUint16(i * 2, options.command.charCodeAt(i), true); }
-		const commandLine = `"${context.shell}" -NoProfile -NonInteractive -EncodedCommand ${encodeBase64(VSBuffer.wrap(bytes))}`;
+		// Pass the system executable as the first token, without introducing
+		// literal quote characters for a path that needs no escaping.
+		const executable = /\s/.test(context.shell) ? `"${context.shell}"` : context.shell;
+		const commandLine = `${executable} -NoProfile -NonInteractive -EncodedCommand ${encodeBase64(VSBuffer.wrap(bytes))}`;
 		return { ...createWindowsConfig({ ...options, command: commandLine, allowNetwork: false }), containerId };
 	};
 	const engine = new TerminalSandboxEngine({
