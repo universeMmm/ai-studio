@@ -24,6 +24,7 @@ import '../../symbolIcons/browser/symbolIcons.js'; // The codicon symbol colors 
 import * as nls from '../../../../nls.js';
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { activeContrastBorder, editorForeground, editorWidgetBackground, editorWidgetBorder, listFocusHighlightForeground, listHighlightForeground, quickInputListFocusBackground, quickInputListFocusForeground, quickInputListFocusIconForeground, registerColor, transparent } from '../../../../platform/theme/common/colorRegistry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -155,6 +156,7 @@ export class SuggestWidget implements IDisposable {
 		@IContextKeyService _contextKeyService: IContextKeyService,
 		@IThemeService _themeService: IThemeService,
 		@IInstantiationService instantiationService: IInstantiationService,
+		@ILayoutService private readonly layoutService: ILayoutService,
 	) {
 		this.element = new ResizableHTMLElement();
 		this.element.domNode.classList.add('editor-widget', 'suggest-widget');
@@ -859,7 +861,8 @@ export class SuggestWidget implements IDisposable {
 			const cursorBox = this.editor.getScrolledVisiblePosition(this.editor.getPosition());
 			const cursorBottom = editorBox.top + cursorBox.top + cursorBox.height;
 			const maxHeightBelow = Math.min(bodyBox.height - cursorBottom - info.verticalPadding, fullHeight);
-			const availableSpaceAbove = editorBox.top + cursorBox.top - info.verticalPadding;
+			// Floating widgets must stay below the window's draggable title bar.
+			const availableSpaceAbove = editorBox.top + cursorBox.top - Math.max(info.verticalPadding, this.layoutService.activeContainerOffset.top + 8);
 			const maxHeightAbove = Math.min(availableSpaceAbove, fullHeight);
 			let maxHeight = Math.min(Math.max(maxHeightAbove, maxHeightBelow) + info.borderHeight, fullHeight);
 

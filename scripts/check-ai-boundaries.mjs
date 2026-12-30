@@ -32,6 +32,26 @@ function checkBuildFiles(directory) {
 }
 checkBuildFiles('build');
 
+// Cover type imports, re-exports, lazy imports and modules not yet reachable
+// from the desktop entry point. Workbench adapters implement these contracts.
+const aiRoot = path.join(root, 'src/vs/platform/ai');
+for (const name of readdirSync(aiRoot, { recursive: true })) {
+	if (!name.endsWith('.ts')) { continue; }
+	const file = path.join(aiRoot, name);
+	const source = ts.createSourceFile(name, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+	const visit = node => {
+		const specifier = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier
+			: ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) ? node.argument.literal
+				: ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined;
+		if (specifier && ts.isStringLiteralLike(specifier)) {
+			const target = specifier.text.startsWith('.') ? path.relative(path.join(root, 'src'), path.resolve(path.dirname(file), specifier.text)) : specifier.text;
+			assert.ok(!/^vs[\\/](?:workbench|editor)[\\/]/i.test(target), `Platform AI cannot import UI code: ${name} -> ${specifier.text}`);
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(source);
+}
+
 // Match the desktop compiler's case-insensitive Agent Host exclusion on both
 // case-sensitive (Linux) and case-insensitive (Windows/macOS) filesystems.
 const configPath = path.join(root, 'src/tsconfig.json');

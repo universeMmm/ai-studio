@@ -19,6 +19,8 @@ import { CSSExtensionPoint } from '../../services/themes/browser/cssExtensionPoi
 import './mainThreadLocalization.js';
 import './mainThreadBulkEdits.js';
 import './mainThreadLanguageModels.js';
+import './mainThreadStudioAgentMiddleware.js';
+import './mainThreadStudioLLMProviders.js';
 import './mainThreadChatAgents2.js';
 import './mainThreadChatCodeMapper.js';
 import './mainThreadLanguageModelTools.js';

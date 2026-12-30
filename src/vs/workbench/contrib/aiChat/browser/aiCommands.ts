@@ -19,6 +19,8 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { ChatViewContainerId, ChatViewId, IChatWidgetService } from '../../chat/browser/chat.js';
 import { ChatEditorInput } from '../../chat/browser/widgetHosts/editor/chatEditorInput.js';
 import './studioSessions.js';
+import './studioCallers.js';
+import './studioWorkflowService.js';
 import './media/aiChat.css';
 
 registerAction2(class extends Action2 {

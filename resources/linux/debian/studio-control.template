@@ -1,0 +1,12 @@
+Package: @@NAME@@
+Version: @@VERSION@@
+Section: devel
+Priority: optional
+Architecture: @@ARCHITECTURE@@
+Maintainer: @@MAINTAINER@@
+Depends: @@DEPENDS@@
+Recommends: @@RECOMMENDS@@
+Installed-Size: @@INSTALLEDSIZE@@
+Description: @@NAME_LONG@@ code editor with an integrated AI assistant
+ Inspect projects, edit code and review proposed changes alongside
+ conversations with a configured model.

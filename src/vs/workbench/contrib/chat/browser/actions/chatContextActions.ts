@@ -633,6 +633,11 @@ export class AttachContextAction extends Action2 {
 						references: [{ reference: pick.resource, kind: 'reference' }]
 					});
 				}
+			} else if (pick.resource.scheme === Schemas.file && /\.pdf$/i.test(pick.resource.path) && widget.domNode.closest('.studio-chat-editor')) {
+				// A binary PDF isn't a text editor model. As with a dropped file,
+				// attach its path and defer the bounded read to page selection.
+				const entry = await chatAttachmentResolveService.resolveResourceAttachContext(pick.resource, false);
+				if (entry) { toAttach.push(entry); }
 			} else if (pick.resource.scheme === Schemas.vscodeBrowser) {
 				const entry = await chatAttachmentResolveService.resolveEditorAttachContext({ resource: pick.resource });
 				if (entry) {

@@ -32,6 +32,9 @@ import { EditSuggestionId } from '../../../editor/common/textModelEditSource.js'
 import { ISerializedModelContentChangedEvent } from '../../../editor/common/textModelEvents.js';
 import { IAccessibilityInformation } from '../../../platform/accessibility/common/accessibility.js';
 import { ILocalizedString } from '../../../platform/action/common/action.js';
+import type { StudioMiddlewareChange, StudioMiddlewareDefinition, StudioMiddlewareEvent } from '../../../platform/ai/common/agentMiddleware.js';
+import type { StudioLLMChatRequest, StudioLLMCompletionRequest, StudioLLMDefinition, StudioLLMFinish, StudioLLMModel, StudioLLMPart } from '../../../platform/ai/common/llmProvider.js';
+import type { ToolProviderMetadata } from '../../../platform/ai/common/toolProvider.js';
 import { ConfigurationTarget, IConfigurationChange, IConfigurationData, IConfigurationOverrides } from '../../../platform/configuration/common/configuration.js';
 import { ConfigurationScope } from '../../../platform/configuration/common/configurationRegistry.js';
 import { IEditorOptions } from '../../../platform/editor/common/editor.js';
@@ -1414,6 +1417,28 @@ export interface ExtHostBrowsersShape {
 	$onCDPSessionClosed(sessionId: string): void;
 }
 
+export interface MainThreadStudioAgentMiddlewareShape extends IDisposable {
+	$registerAgentMiddleware(extensionId: string, registration: string, definition: StudioMiddlewareDefinition): Promise<void>;
+	$unregisterAgentMiddleware(registration: string): Promise<void>;
+}
+
+export interface ExtHostStudioAgentMiddlewareShape {
+	$onAgentEvent(registration: string, event: StudioMiddlewareEvent, token: CancellationToken): Promise<void | StudioMiddlewareChange>;
+}
+
+export interface MainThreadStudioLLMProvidersShape extends IDisposable {
+	$registerLLMProvider(extensionId: string, registration: string, definition: StudioLLMDefinition): Promise<void>;
+	$unregisterLLMProvider(registration: string): Promise<void>;
+	$reportLLMProgress(registration: string, request: string, part: StudioLLMPart | string): Promise<void>;
+}
+
+export interface ExtHostStudioLLMProvidersShape {
+	$provideModels(registration: string, token: CancellationToken): Promise<readonly StudioLLMModel[]>;
+	$provideChatResponse(registration: string, request: string, data: StudioLLMChatRequest, token: CancellationToken): Promise<StudioLLMFinish>;
+	$provideCompletion(registration: string, request: string, data: StudioLLMCompletionRequest, token: CancellationToken): Promise<void>;
+	$provideEmbeddings(registration: string, model: string, texts: readonly string[], token: CancellationToken): Promise<readonly (readonly number[])[]>;
+}
+
 export interface MainThreadLanguageModelsShape extends IDisposable {
 	$registerLanguageModelProvider(vendor: string): void;
 	$onLMProviderChange(vendor: string): void;
@@ -1822,6 +1847,7 @@ export interface ILanguageModelChatSelectorDto {
 }
 
 export interface IToolDefinitionDto extends IToolDataDto {
+	studioProvider?: ToolProviderMetadata;
 	icon?: IconPathDto;
 	models?: ILanguageModelChatSelectorDto[];
 	toolSet?: string;
@@ -1832,20 +1858,20 @@ export interface MainThreadLanguageModelToolsShape extends IDisposable {
 	$acceptToolProgress(callId: string, progress: IToolProgressStep): void;
 	$invokeTool(dto: Dto<IToolInvocation>, token?: CancellationToken): Promise<Dto<IToolResult> | SerializableObjectWithBuffers<Dto<IToolResult>>>;
 	$countTokensForInvocation(callId: string, input: string, token: CancellationToken): Promise<number>;
-	$registerTool(id: string, hasHandleToolStream: boolean): void;
-	$registerToolWithDefinition(extensionId: ExtensionIdentifier, definition: IToolDefinitionDto, hasHandleToolStream: boolean): void;
-	$unregisterTool(name: string): void;
+	$registerTool(extensionId: ExtensionIdentifier, id: string, registrationId: string, hasHandleToolStream: boolean): void;
+	$registerToolWithDefinition(extensionId: ExtensionIdentifier, definition: IToolDefinitionDto, registrationId: string, hasHandleToolStream: boolean): void;
+	$unregisterTool(registrationId: string): void;
 }
 
 export type IChatRequestVariableValueDto = Dto<IChatRequestVariableValue>;
 
 export interface ExtHostLanguageModelToolsShape {
 	$onDidChangeTools(tools: IToolDataDto[]): void;
-	$invokeTool(dto: Dto<IToolInvocation>, token: CancellationToken): Promise<Dto<IToolResult> | SerializableObjectWithBuffers<Dto<IToolResult>>>;
+	$invokeTool(dto: Dto<IToolInvocation>, registrationId: string, token: CancellationToken): Promise<Dto<IToolResult> | SerializableObjectWithBuffers<Dto<IToolResult>>>;
 	$countTokensForInvocation(callId: string, input: string, token: CancellationToken): Promise<number>;
 
-	$handleToolStream(toolId: string, context: IToolInvocationStreamContext, token: CancellationToken): Promise<IStreamedToolInvocation | undefined>;
-	$prepareToolInvocation(toolId: string, context: IToolInvocationPreparationContext, token: CancellationToken): Promise<IPreparedToolInvocation | undefined>;
+	$handleToolStream(toolId: string, registrationId: string, context: IToolInvocationStreamContext, token: CancellationToken): Promise<IStreamedToolInvocation | undefined>;
+	$prepareToolInvocation(toolId: string, registrationId: string, context: IToolInvocationPreparationContext, token: CancellationToken): Promise<IPreparedToolInvocation | undefined>;
 }
 
 export interface MainThreadUrlsShape extends IDisposable {
@@ -3923,6 +3949,8 @@ export const MainContext = {
 	MainThreadAuthentication: createProxyIdentifier<MainThreadAuthenticationShape>('MainThreadAuthentication'),
 	MainThreadBulkEdits: createProxyIdentifier<MainThreadBulkEditsShape>('MainThreadBulkEdits'),
 	MainThreadLanguageModels: createProxyIdentifier<MainThreadLanguageModelsShape>('MainThreadLanguageModels'),
+	MainThreadStudioAgentMiddleware: createProxyIdentifier<MainThreadStudioAgentMiddlewareShape>('MainThreadStudioAgentMiddleware'),
+	MainThreadStudioLLMProviders: createProxyIdentifier<MainThreadStudioLLMProvidersShape>('MainThreadStudioLLMProviders'),
 	MainThreadEmbeddings: createProxyIdentifier<MainThreadEmbeddingsShape>('MainThreadEmbeddings'),
 	MainThreadChatAgents2: createProxyIdentifier<MainThreadChatAgentsShape2>('MainThreadChatAgents2'),
 	MainThreadCodeMapper: createProxyIdentifier<MainThreadCodeMapperShape>('MainThreadCodeMapper'),
@@ -4064,6 +4092,8 @@ export const ExtHostContext = {
 	ExtHostChatAgents2: createProxyIdentifier<ExtHostChatAgentsShape2>('ExtHostChatAgents'),
 	ExtHostLanguageModelTools: createProxyIdentifier<ExtHostLanguageModelToolsShape>('ExtHostChatSkills'),
 	ExtHostChatProvider: createProxyIdentifier<ExtHostLanguageModelsShape>('ExtHostChatProvider'),
+	ExtHostStudioAgentMiddleware: createProxyIdentifier<ExtHostStudioAgentMiddlewareShape>('ExtHostStudioAgentMiddleware'),
+	ExtHostStudioLLMProviders: createProxyIdentifier<ExtHostStudioLLMProvidersShape>('ExtHostStudioLLMProviders'),
 	ExtHostChatContext: createProxyIdentifier<ExtHostChatContextShape>('ExtHostChatContext'),
 	ExtHostChatDebug: createProxyIdentifier<ExtHostChatDebugShape>('ExtHostChatDebug'),
 	ExtHostSpeech: createProxyIdentifier<ExtHostSpeechShape>('ExtHostSpeech'),

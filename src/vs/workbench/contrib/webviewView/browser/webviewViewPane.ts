@@ -3,10 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { addDisposableListener, EventType, findParentWithClass, getWindow } from '../../../../base/browser/dom.js';
-import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { $, addDisposableListener, EventType, findParentWithClass, getWindow, isActiveElement, isAncestorOfActiveElement } from '../../../../base/browser/dom.js';
+import { cancelOnDispose } from '../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { autorunSelfDisposable } from '../../../../base/common/observable.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { localize } from '../../../../nls.js';
 import { MenuId } from '../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -14,6 +17,7 @@ import { IContextMenuService } from '../../../../platform/contextview/browser/co
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IProgressService } from '../../../../platform/progress/common/progress.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -29,6 +33,7 @@ import { IWebviewViewService, WebviewView } from './webviewViewService.js';
 import { IActivityService, NumberBadge } from '../../../services/activity/common/activity.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import './media/webviewView.css';
 
 const storageKeys = {
 	webviewState: 'webviewState',
@@ -49,7 +54,7 @@ export class WebviewViewPane extends ViewPane {
 
 	private readonly _webview = this._register(new MutableDisposable<IOverlayWebview>());
 	private readonly _webviewDisposables = this._register(new DisposableStore());
-	private _activated = false;
+	private readonly _loadFailure = this._register(new MutableDisposable<{ button: HTMLButtonElement; label: HTMLElement; dispose(): void }>());
 
 	private _container?: HTMLElement;
 	private _rootContainer?: HTMLElement;
@@ -82,6 +87,7 @@ export class WebviewViewPane extends ViewPane {
 		@IViewsService private readonly viewService: IViewsService,
 		@IWebviewService private readonly webviewService: IWebviewService,
 		@IWebviewViewService private readonly webviewViewService: IWebviewViewService,
+		@ILogService private readonly logService: ILogService,
 	) {
 		super({ ...options, titleMenuId: MenuId.ViewTitle, showActions: ViewPaneShowActions.WhenExpanded }, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this.extensionId = options.fromExtensionId;
@@ -116,7 +122,11 @@ export class WebviewViewPane extends ViewPane {
 
 	override focus(): void {
 		super.focus();
-		this._webview.value?.focus();
+		if (this._loadFailure.value) {
+			this._loadFailure.value.button.focus();
+		} else {
+			this._webview.value?.focus();
+		}
 	}
 
 	protected override renderBody(container: HTMLElement): void {
@@ -137,21 +147,28 @@ export class WebviewViewPane extends ViewPane {
 		super.saveState();
 	}
 
-	private updateTreeVisibility() {
+	private updateTreeVisibility(retry = false) {
 		if (this.isBodyVisible()) {
-			this.activate();
-			this._webview.value?.claim(this, getWindow(this.element), undefined);
+			if (!this._loadFailure.value || retry) { this.activate(); }
+			const webview = this._webview.value;
+			if (webview) {
+				webview.claim(this, getWindow(this.element), undefined);
+				// The extension may need a mounted iframe to finish resolving.
+				// Keep partial content out of the tab order until it succeeds.
+				if (this._loadFailure.value) {
+					webview.container.inert = true;
+					webview.container.classList.add('webview-view-retrying');
+				}
+			}
 		} else {
 			this._webview.value?.release(this);
 		}
 	}
 
 	private activate() {
-		if (this._activated) {
+		if (this._webview.value) {
 			return;
 		}
-
-		this._activated = true;
 
 		const origin = this.extensionId ? WebviewViewPane.getOriginStore(this.storageService).getOrigin(this.id, this.extensionId) : undefined;
 		const webview = this.webviewService.createWebviewOverlay({
@@ -186,16 +203,18 @@ export class WebviewViewPane extends ViewPane {
 
 		this._webviewDisposables.add(new WebviewWindowDragMonitor(getWindow(this.element), () => this._webview.value));
 
-		const source = this._webviewDisposables.add(new CancellationTokenSource());
+		const token = cancelOnDispose(this._webviewDisposables);
 
-		this.withProgress(async () => {
+		const resolve = async () => {
 			await this.extensionService.activateByEvent(`onView:${this.id}`);
+			if (token.isCancellationRequested) { return; }
 
 			const self = this;
 			const webviewView: WebviewView = {
 				webview,
 				onDidChangeVisibility: this.onDidChangeBodyVisibility,
-				onDispose: this.onDispose,
+				// Each attempt has its own extension-host handle and listeners.
+				onDispose: webview.onDidDispose,
 
 				get title(): string | undefined { return self.setTitle; },
 				set title(value: string | undefined) { self.updateTitle(value); },
@@ -206,20 +225,83 @@ export class WebviewViewPane extends ViewPane {
 				get badge(): IViewBadge | undefined { return self.badge; },
 				set badge(badge: IViewBadge | undefined) { self.updateBadge(badge); },
 
-				dispose: () => {
-					// Only reset and clear the webview itself. Don't dispose of the view container
-					this._activated = false;
-					this._webview.clear();
-					this._webviewDisposables.clear();
-				},
+				dispose: () => this.releaseWebview(webview),
 
 				show: (preserveFocus) => {
 					this.viewService.openView(this.id, !preserveFocus);
 				}
 			};
 
-			await this.webviewViewService.resolve(this.id, webviewView, source.token);
+			await this.webviewViewService.resolve(this.id, webviewView, token);
+			const failure = this._loadFailure.value;
+			if (!failure || this._webview.value !== webview) { return; }
+			const restore = this.isBodyVisible() && isActiveElement(failure.button);
+			webview.container.inert = false;
+			webview.container.classList.remove('webview-view-retrying');
+			this._loadFailure.clear();
+			if (restore) { this.restoreWebviewFocus(webview); }
+		};
+		const failed = (error: unknown) => {
+			if (this._webview.value !== webview) { return; }
+			this.logService.error(`Error loading extension webview ${this.id}`, error);
+			const restore = isAncestorOfActiveElement(webview.container) || isAncestorOfActiveElement(this.element);
+			this.releaseWebview(webview);
+			this.showLoadFailure(restore);
+		};
+		// Handle provider failures before progress observers attach their own
+		// completion handlers. They should only see that loading has finished.
+		this.progressService.withProgress({ location: this.id, delay: 500 }, () => resolve().catch(failed)).catch(failed);
+	}
+
+	private restoreWebviewFocus(webview: IOverlayWebview): void {
+		if (webview.intrinsicContentSize.get()) {
+			webview.focus();
+			return;
+		}
+		// A provider can resolve before the iframe has loaded. Keep a local
+		// focus target until the first layout, unless the user moves on.
+		const anchor = webview.container;
+		anchor.tabIndex = -1;
+		anchor.focus({ preventScroll: true });
+		this._webviewDisposables.add(autorunSelfDisposable(reader => {
+			if (!webview.intrinsicContentSize.read(reader)) { return; }
+			reader.dispose();
+			if (this._webview.value === webview && this.isBodyVisible() && isActiveElement(anchor)) {
+				webview.focus();
+			}
+			anchor.removeAttribute('tabindex');
+		}));
+	}
+
+	private releaseWebview(webview: IOverlayWebview): void {
+		if (this._webview.value !== webview) { return; }
+		// Detach the old reference before notifying its owner. Disposal from
+		// the main-thread registry can otherwise re-enter this method.
+		this._webviewDisposables.clear();
+		this._webview.clearAndLeak()?.dispose();
+	}
+
+	private showLoadFailure(restore: boolean): void {
+		if (!this._container) { return; }
+		const message = localize('webviewView.failed', '无法加载“{0}”', this.defaultTitle);
+		const failure = this._loadFailure.value;
+		if (failure) {
+			failure.label.textContent = message;
+			failure.button.removeAttribute('aria-disabled');
+			return;
+		}
+		const label = $('span', { id: generateUuid(), role: 'alert', 'aria-atomic': 'true' }, message);
+		const button = $<HTMLButtonElement>('button', { type: 'button', 'aria-describedby': label.id }, localize('webviewView.retry', '重新加载'));
+		const panel = $('.webview-view-load-failure', undefined, $('span.codicon.codicon-warning', { 'aria-hidden': 'true' }), label, button);
+		const click = addDisposableListener(button, 'click', () => {
+			if (!this.isBodyVisible() || this._webview.value) { return; }
+			button.setAttribute('aria-disabled', 'true');
+			label.textContent = localize('webviewView.loading', '正在加载“{0}”…', this.defaultTitle);
+			this.updateTreeVisibility(true);
 		});
+		this._loadFailure.value = { button, label, dispose: () => { click.dispose(); panel.remove(); } };
+		this._container.appendChild(panel);
+		if (restore && this.isBodyVisible()) { button.focus(); }
 	}
 
 	protected override updateTitle(value: string | undefined) {
@@ -242,10 +324,6 @@ export class WebviewViewPane extends ViewPane {
 			};
 			this.activity.value = this.activityService.showViewActivity(this.id, activity);
 		}
-	}
-
-	private async withProgress(task: () => Promise<void>): Promise<void> {
-		return this.progressService.withProgress({ location: this.id, delay: 500 }, task);
 	}
 
 	private layoutWebview() {

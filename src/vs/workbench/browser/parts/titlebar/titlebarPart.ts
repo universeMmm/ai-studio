@@ -648,7 +648,12 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 						const activeEditor = this.editorGroupsContainer.activeGroup.activeEditor;
 						const name = activeEditor?.getName() || 'AI Studio';
 						const icon = $('span.studio-title-icon.codicon.codicon-folder', { 'aria-hidden': 'true' });
-						reset(this.title, icon, $('span.studio-title-text', undefined, name));
+						const project = this.windowTitle.workspaceName;
+						reset(this.title);
+						if (project && project !== name) {
+							append(this.title, icon, $('span.studio-title-project', undefined, project), $('span.studio-title-divider.codicon.codicon-chevron-right', { 'aria-hidden': 'true' }));
+						}
+						append(this.title, $('span.studio-title-text', undefined, name));
 						if (activeEditor?.isDirty()) { append(this.title, $('span.studio-title-dirty', { title: localize('studioUnsaved', '尚未保存') }, '●')); }
 						this.title.title = this.windowTitle.value;
 					} else {

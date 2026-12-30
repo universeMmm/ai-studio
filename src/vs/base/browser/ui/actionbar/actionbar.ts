@@ -447,6 +447,13 @@ export class ActionBar extends Disposable implements IActionRunner {
 			return;
 		}
 
+		// Blur is deferred. A synchronous clear/push must not move focus back
+		// from an input that has already taken it. Check before removing the items.
+		if (typeof this.focusedItem === 'number' && !this.isFocused()) {
+			this.focusedItem = undefined;
+			this.triggerKeyDown = false;
+		}
+
 		this._viewItems = dispose(this._viewItems);
 		this.viewItemDisposables.clearAndDisposeAll();
 		DOM.clearNode(this.actionsList);

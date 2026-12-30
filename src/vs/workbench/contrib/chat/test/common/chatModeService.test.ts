@@ -86,7 +86,9 @@ suite('ChatModeService', () => {
 		// Check that Ask mode is always present
 		const askMode = modes.builtin.find(mode => mode.id === ChatModeKind.Ask);
 		assert.ok(askMode);
-		assert.strictEqual(askMode.label.get(), 'Ask');
+		assert.strictEqual(askMode.label.get(), '问答');
+		assert.strictEqual(modes.builtin.find(mode => mode.id === ChatModeKind.Edit)?.label.get(), '编辑');
+		assert.strictEqual(modes.builtin.find(mode => mode.id === ChatModeKind.Agent)?.label.get(), '智能体');
 		assert.strictEqual(askMode.name.get(), 'ask');
 		assert.strictEqual(askMode.kind, ChatModeKind.Ask);
 	});

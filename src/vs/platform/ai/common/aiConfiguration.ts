@@ -10,6 +10,20 @@
 
 import { localize } from '../../../nls.js';
 import { ConfigurationScope, type IConfigurationNode } from '../../../platform/configuration/common/configurationRegistry.js';
+import { slashCommandsSchema } from './slashCommands.js';
+import { agentMiddlewareSetting } from './agentMiddleware.js';
+import { externalToolPermissionPattern, toolPermissionsSetting } from './toolPermissions.js';
+import { registeredToolNames } from './toolPolicy.js';
+
+const toolPermission = {
+	type: 'string' as const,
+	enum: ['allow', 'confirm', 'deny'],
+	enumDescriptions: [
+		localize('studio.settings.toolAllow', '自动允许符合现有安全限制的操作。必要的审批仍然生效。'),
+		localize('studio.settings.toolConfirm', '每次调用前请求确认。'),
+		localize('studio.settings.toolDeny', '禁止调用此工具。'),
+	],
+};
 
 export const aiConfigurationNode: IConfigurationNode = {
 	id: 'ai',
@@ -27,13 +41,14 @@ export const aiConfigurationNode: IConfigurationNode = {
 			scope: ConfigurationScope.MACHINE,
 			restricted: true,
 			type: 'string',
-			enum: ['openai', 'anthropic'],
-			enumItemLabels: ['OpenAI', 'Anthropic'],
+			enum: ['openai', 'anthropic', 'extension'],
+			enumItemLabels: ['OpenAI', 'Anthropic', '扩展模型'],
 			default: 'openai',
 			description: localize("studio.settings.apiType", "选择模型接口类型。OpenAI 兼容接口也适用于 OpenRouter、DeepSeek 和 Ollama。"),
 			enumDescriptions: [
 				localize("studio.settings.openAi", "OpenAI 或兼容 OpenAI 的接口"),
 				localize("studio.settings.anthropic", "Anthropic 官方接口"),
+				localize("studio.settings.extensionModel", "由已选择的模型扩展提供服务"),
 			],
 		},
 		'ai.modelId': {
@@ -51,6 +66,19 @@ export const aiConfigurationNode: IConfigurationNode = {
 			description: localize("studio.settings.apiKey", "此设置已停用。请在模型配置表单中保存安全凭据。"),
 			restricted: true,
 			ignoreSync: true,
+		},
+		'ai.keylessEndpoint': {
+			scope: ConfigurationScope.MACHINE,
+			type: 'object',
+			default: {},
+			restricted: true,
+			ignoreSync: true,
+			additionalProperties: false,
+			properties: {
+				provider: { type: 'string', enum: ['openai', 'anthropic'] },
+				endpoint: { type: 'string' },
+			},
+			description: localize('studio.settings.keylessEndpoint', '仅限在模型设置中明确允许免密连接的本机服务。更改接口类型或地址后需重新确认。'),
 		},
 		'ai.apiBase': {
 			scope: ConfigurationScope.MACHINE,
@@ -76,11 +104,16 @@ export const aiConfigurationNode: IConfigurationNode = {
 			description: localize('studio.settings.reasoningEffort', '当前模型的推理强度。仅向已确认支持的模型发送参数；默认由模型服务决定。'),
 		},
 		'ai.completion.enabled': {
+			scope: ConfigurationScope.MACHINE,
+			restricted: true,
+			ignoreSync: true,
+			disallowConfigurationDefault: true,
 			type: 'boolean',
-			default: true,
-			description: localize("studio.settings.completionEnabled", "启用按 Tab 接受的行内代码补全。"),
+			default: false,
+			description: localize("studio.settings.completionEnabled", "在本机启用行内补全。输入时会自动将当前编辑器光标附近的代码（包括未保存的内容）和语言发送给已配置的模型。按 Tab 接受，按 Esc 取消。"),
 		},
 		'ai.completion.delay': {
+			scope: ConfigurationScope.MACHINE,
 			type: 'number',
 			default: 150,
 			minimum: 50,
@@ -107,6 +140,46 @@ export const aiConfigurationNode: IConfigurationNode = {
 			minimum: 1,
 			maximum: 16,
 			description: localize("studio.settings.maxSubAgents", "可同时运行的子智能体数量上限。"),
+		},
+		[agentMiddlewareSetting]: {
+			scope: ConfigurationScope.MACHINE,
+			restricted: true,
+			ignoreSync: true,
+			disallowConfigurationDefault: true,
+			type: 'object',
+			default: {},
+			patternProperties: {
+				'^[a-z0-9][a-z0-9-]*\\.[a-z0-9][a-z0-9-]*$': { type: 'string', enum: ['observe', 'transformRead'] },
+			},
+			additionalProperties: false,
+			markdownDescription: localize('studio.settings.agentMiddleware', '在本机用户设置中按小写扩展 ID 授权，仅在受信任的工作区生效。默认关闭。`observe` 可观察模型和工具的调用状态。`transformRead` 还允许扩展查看并建议替换主任务读取的项目相对路径。最终目标仍由工作台检查和审批。移除条目可撤销。'),
+		},
+		'ai.mcp.requiredServers': {
+			scope: ConfigurationScope.MACHINE, restricted: true, ignoreSync: true, disallowConfigurationDefault: true,
+			type: 'array', uniqueItems: true, items: { type: 'string', pattern: '^[0-9a-f]{40}$' }, default: [],
+			description: localize('studio.settings.mcpRequired', '请在「技能与连接 → MCP 连接」指定必需服务。未就绪时停止本轮发送。设置仅保存在本机，不授予工具权限。'),
+		},
+		'ai.mcp.startupTimeoutMs': {
+			scope: ConfigurationScope.MACHINE, restricted: true, ignoreSync: true, disallowConfigurationDefault: true,
+			type: 'integer', minimum: 500, maximum: 120000, default: 10000,
+			description: localize('studio.settings.mcpStartTimeout', '等待 MCP 连接启动及工具目录就绪的时限，单位毫秒。'),
+		},
+		'ai.mcp.callTimeoutMs': {
+			scope: ConfigurationScope.MACHINE, restricted: true, ignoreSync: true, disallowConfigurationDefault: true,
+			type: 'integer', minimum: 500, maximum: 600000, default: 60000,
+			description: localize('studio.settings.mcpCallTimeout', '审批通过后单次 MCP 调用的等待时限，单位毫秒。超时将发送取消请求，服务端可能仍在执行。'),
+		},
+		[toolPermissionsSetting]: {
+			scope: ConfigurationScope.MACHINE,
+			restricted: true,
+			ignoreSync: true,
+			disallowConfigurationDefault: true,
+			type: 'object',
+			default: {},
+			properties: Object.fromEntries(registeredToolNames.map(name => [name, toolPermission])),
+			patternProperties: { [externalToolPermissionPattern.source]: toolPermission },
+			additionalProperties: false,
+			markdownDescription: localize('studio.settings.toolPermissions', '在本机用户设置中按名称配置，例如 `{ "write_file": "confirm", "web_fetch": "deny" }`。外部工具使用 `mcp:工具注册 ID` 或 `extension:工具注册 ID`。普通扩展工具仅在受信任的项目中显式设置 `confirm` 或 `allow` 后提供给模型。外部调用每次都需确认。`allow` 保留计划模式、只读和沙箱限制。'),
 		},
 		'ai.commandApproval': {
 			scope: ConfigurationScope.MACHINE,
@@ -136,9 +209,10 @@ export const aiConfigurationNode: IConfigurationNode = {
 			description: localize('studio.settings.commandSandbox', '在操作系统沙箱中运行智能体命令，限制写入范围并默认阻止网络。沙箱不可用时阻止执行；关闭隔离后每条命令都需要批准。'),
 		},
 		'ai.slashCommands': {
-			type: 'object',
+			...slashCommandsSchema,
+			scope: ConfigurationScope.MACHINE,
 			default: {},
-			markdownDescription: localize("studio.settings.slashCommands", "自定义斜杠命令。键为命令名称（省略 /），值包含必填的 `prompt` 和可选的 `description`。例如 `{ \"test\": { \"description\": \"运行测试\", \"prompt\": \"请运行项目测试并汇总结果\" } }`。"),
+			markdownDescription: localize("studio.settings.slashCommands", "个人斜杠命令。在聊天框输入 `/` 查看候选。示例 `{ \"review\": { \"description\": \"审查代码\", \"prompt\": \"请审查 $ARGUMENTS\" } }`。项目命令写在 `.ai-studio/config.json` 的 `slashCommands` 中。"),
 		},
 		'ai.index.enabled': {
 			type: 'boolean',
@@ -154,6 +228,38 @@ export const aiConfigurationNode: IConfigurationNode = {
 			scope: ConfigurationScope.RESOURCE,
 			type: 'number', default: 16, minimum: 1, maximum: 128,
 			description: localize('studio.settings.indexBatchSize', '每次 Embedding 请求最多包含的代码块数。'),
+		},
+		'ai.index.embeddingRoutes': {
+			scope: ConfigurationScope.MACHINE, restricted: true, ignoreSync: true, disallowConfigurationDefault: true,
+			type: 'object', default: {}, additionalProperties: false,
+			description: localize('studio.settings.embeddingRoutes', '按语言 ID（如 typescript、python）指定索引使用的向量模型。仅使用本机设置或策略。未指定的语言沿用默认模型，指定的模型不可用时仍可按关键词搜索。代码片段和查询会发送给相应的提供方。'),
+			patternProperties: {
+				'^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$': {
+					type: 'object', additionalProperties: false, required: ['provider', 'endpoint', 'model'],
+					properties: {
+						provider: { type: 'string', enum: ['openai', 'extension'] },
+						endpoint: {
+							type: 'string', minLength: 1, maxLength: 4096,
+							description: localize('studio.settings.embeddingEndpoint', '填写当前已授权的 OpenAI 兼容服务完整基础地址，或已注册扩展的完整服务标识。请勿填写密钥。'),
+						},
+						model: { type: 'string', minLength: 1, maxLength: 256, pattern: '^\\S+$' },
+						dimensions: {
+							type: 'integer', minimum: 1, maximum: 65536,
+							description: localize('studio.settings.embeddingDimensions', '向量维度。留空时使用模型默认值。OpenAI 兼容服务会收到此参数，扩展模型仅校验返回维度。'),
+						},
+					},
+				},
+			},
+		},
+		'ai.index.syntaxChunks': {
+			scope: ConfigurationScope.MACHINE, restricted: true, ignoreSync: true, disallowConfigurationDefault: true,
+			type: 'boolean', default: false,
+			description: localize('studio.settings.syntaxChunks', '按语法结构拆分本地 TypeScript、JavaScript、TSX 和 JSX 文件。会重新索引相关文件。语法不完整或解析器不可用时沿用普通分块。'),
+		},
+		'ai.index.worker': {
+			scope: ConfigurationScope.RESOURCE,
+			type: 'boolean', default: false,
+			description: localize('studio.settings.indexWorker', '实验性功能。在工作线程中计算较大本地索引的向量相似度。每次查询需要额外的内存和传输时间。'),
 		},
 		'ai.index.maxMemoryMB': {
 			scope: ConfigurationScope.RESOURCE,

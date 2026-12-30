@@ -1,0 +1,154 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Scope the native, draggable header to this picker only. */
+.monaco-workbench .quick-input-widget:has(.studio-retry-dialog) {
+	container: retry / inline-size;
+	border-radius: 16px;
+	background: var(--studio-canvas) !important;
+	color: var(--studio-ink);
+	box-shadow: 0 12px 38px var(--vscode-widget-shadow);
+}
+.quick-input-widget:has(.studio-retry-dialog) .quick-input-titlebar {
+	background: transparent !important;
+	padding: 14px 16px 0;
+}
+.quick-input-widget:has(.studio-retry-dialog) .quick-input-title {
+	text-align: start;
+	font-size: var(--studio-caption-size);
+	color: var(--studio-secondary);
+}
+.studio-retry-dialog {
+	box-sizing: border-box;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	grid-auto-rows: max-content;
+	gap: 10px;
+	max-height: min(74vh, 100vh - 96px);
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding: 0 20px 18px;
+	color: var(--studio-ink);
+	line-height: 1.5;
+}
+.studio-retry-dialog :is(.studio-retry-heading, .studio-retry-bar, .studio-retry-source, .studio-retry-content, .studio-retry-actions, .studio-retry-footer, .studio-retry-bar strong, button) {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.studio-retry-dialog .studio-retry-heading {
+	position: absolute;
+	inset-block-start: 17px;
+	inset-inline-end: 20px;
+	pointer-events: none;
+}
+.studio-retry-dialog .studio-retry-heading .codicon { font-size: 13px; }
+.studio-retry-dialog .studio-retry-question {
+	max-height: 12vh;
+	margin: 2px 0 4px;
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+	user-select: text;
+	font-size: 18px;
+	font-weight: 600;
+	line-height: 1.4;
+}
+.studio-retry-dialog .studio-retry-bar {
+	justify-content: space-between;
+	flex-wrap: wrap;
+	margin-bottom: -6px;
+}
+.studio-retry-dialog .studio-retry-bar strong { font-weight: 600; }
+.studio-retry-dialog .studio-retry-bar small {
+	font-variant-numeric: tabular-nums;
+	font-size: inherit;
+	font-weight: 400;
+	color: var(--studio-secondary);
+}
+.studio-retry-dialog .studio-retry-sources {
+	max-height: 36vh;
+	min-height: 44px;
+	overflow-y: auto;
+	background: color-mix(in srgb, var(--studio-ink) 5%, var(--studio-canvas));
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: 12px;
+}
+.studio-retry-dialog :is(.studio-retry-source, .studio-retry-empty) { padding: 11px 12px; }
+.studio-retry-dialog .studio-retry-source { flex-wrap: wrap; gap: 8px; }
+.studio-retry-dialog .studio-retry-source + .studio-retry-source { border-top: 1px solid var(--studio-hairline); }
+.studio-retry-dialog .studio-retry-content { flex: 1 1 190px; min-width: 0; gap: 10px; }
+.studio-retry-dialog .studio-retry-detail { min-width: 0; overflow-wrap: anywhere; }
+.studio-retry-dialog .studio-retry-icon { display: flex; color: var(--studio-secondary); }
+.studio-retry-dialog .studio-retry-icon .codicon { font-size: 21px; }
+.studio-retry-dialog .studio-retry-icon .codicon-file-pdf { color: var(--vscode-charts-red); }
+.studio-retry-dialog .studio-retry-name {
+	font-weight: 550;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	margin-bottom: 2px;
+}
+.studio-retry-dialog :is(.studio-retry-heading, .studio-retry-empty, .studio-retry-status, .studio-retry-delta, .removed .studio-retry-name) {
+	color: var(--studio-secondary);
+	font-size: var(--studio-caption-size);
+}
+.studio-retry-dialog .removed .studio-retry-name { text-decoration: line-through; }
+.studio-retry-dialog .studio-retry-status { overflow-wrap: anywhere; text-wrap: balance; }
+.studio-retry-dialog .studio-retry-status.warning {
+	display: flex;
+	align-items: start;
+	gap: 6px;
+	color: var(--studio-ink);
+}
+.studio-retry-dialog .studio-retry-status.warning .codicon { color: var(--vscode-editorWarning-foreground); padding-top: 1px; }
+.studio-retry-dialog .studio-retry-source.warning .studio-retry-icon .codicon { color: var(--vscode-editorWarning-foreground); }
+.studio-retry-dialog .studio-retry-actions { margin-inline-start: auto; flex-wrap: wrap; gap: 4px; }
+.studio-retry-dialog .studio-retry-footer { justify-content: flex-end; gap: 8px; padding-top: 4px; flex-wrap: wrap; }
+.studio-retry-dialog button {
+	min-height: 30px;
+	border-radius: 8px;
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	font: inherit;
+	font-weight: 500;
+	color: inherit;
+	background: transparent;
+	padding: 3px 9px;
+	cursor: pointer;
+}
+.studio-retry-dialog button:enabled:hover { background: var(--vscode-toolbar-hoverBackground); }
+.studio-retry-dialog :is(.studio-retry-add, .studio-retry-range, .studio-retry-refresh, .studio-retry-undo) { color: var(--studio-selected-ink); }
+.studio-retry-dialog .studio-retry-add { margin-inline-end: -6px; gap: 3px; }
+.studio-retry-dialog .studio-retry-add .codicon { font-size: 14px; }
+.studio-retry-dialog .studio-retry-remove { color: var(--studio-secondary); }
+.studio-retry-dialog .studio-retry-actions button:not(.studio-retry-remove) { background: color-mix(in srgb, var(--studio-tint) 9%, transparent); }
+.studio-retry-dialog .studio-retry-footer button {
+	min-height: 32px;
+	min-width: 74px;
+	justify-content: center;
+	padding-inline: 14px;
+}
+.studio-retry-dialog .studio-retry-cancel { background: color-mix(in srgb, var(--studio-ink) 6%, transparent); }
+.studio-retry-dialog .studio-retry-submit {
+	color: var(--vscode-button-foreground);
+	background: var(--vscode-button-background);
+}
+.studio-retry-dialog .studio-retry-submit:enabled:hover { background: var(--vscode-button-hoverBackground); }
+.studio-retry-dialog button:disabled {
+	color: var(--vscode-disabledForeground);
+	background: color-mix(in srgb, var(--studio-ink) 4%, transparent);
+	cursor: default;
+}
+.studio-retry-dialog :focus-visible { outline: 2px solid var(--studio-focus); outline-offset: 1px; }
+@container retry (max-width: 410px) {
+	.studio-retry-dialog { padding-inline: 16px; gap: 8px; }
+	.studio-retry-dialog .studio-retry-question { font-size: 16px; }
+	.studio-retry-dialog .studio-retry-heading { inset-inline-end: 16px; }
+	.studio-retry-dialog .studio-retry-actions { margin-inline-start: 24px; }
+}
+@container retry (max-width: 290px) {
+	.studio-retry-dialog .studio-retry-heading { position: static; flex-wrap: wrap; }
+	.studio-retry-dialog .studio-retry-actions { margin-inline-start: 0; }
+}

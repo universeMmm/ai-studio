@@ -92,6 +92,24 @@ test('commented CSS declarations do not make a custom property valid', () => {
 	assert.deepEqual(unknown, ['--studio-disabled', '--studio-commented']);
 });
 
+test('Studio workbench styles inherit only their host rules and still report misspellings', () => {
+	const unknown = (file: string, value: string) => {
+		const names: string[] = [];
+		getVariableNameValidator('', file)(value, name => names.push(name));
+		return names;
+	};
+	const root = 'src/vs/workbench/contrib/';
+	const widget = root + 'chat/browser/widget/media/';
+	const chat = root + 'aiChat/browser/media/';
+	const shell = root + 'studioShell/browser/media/';
+	assert.deepEqual(unknown(widget + 'studioFileChanges.css', 'var(--studio-tint) var(--studio-tnit) var(--studio-accent)'), ['--studio-tnit', '--studio-accent']);
+	assert.deepEqual(unknown(chat + 'studioExecutionControls.css', 'var(--studio-composer-text) var(--studio-line) var(--studio-muted)'), ['--studio-muted']);
+	assert.deepEqual(unknown((chat + 'studioSessionWorktree.css').replaceAll('/', '\\'), 'var(--studio-nav-muted)'), []);
+	assert.deepEqual(unknown(chat + 'studioStartReview.css', 'var(--studio-nav-muted) var(--ink)'), ['--studio-nav-muted', '--ink']);
+	assert.deepEqual(unknown(shell + 'studioPagingRun.css', 'var(--ink) var(--soft) var(--tint)'), []);
+	assert.deepEqual(unknown('src/vs/editor/browser/example.css', 'var(--studio-tint)'), ['--studio-tint']);
+});
+
 test('CSS custom property declarations stay isolated between stylesheets', () => {
 	const first = getVariableNameValidator('.first { --studio-only-first: transparent; }');
 	const second = getVariableNameValidator('.second { --studio-only-second: transparent; }');

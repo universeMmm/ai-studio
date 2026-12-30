@@ -98,10 +98,17 @@ export class WebviewViewService extends Disposable implements IWebviewViewServic
 
 	private readonly _resolvers = new Map<string, IWebviewViewResolver>();
 
-	private readonly _awaitingRevival = new Map<string, { readonly webview: WebviewView; readonly resolve: () => void }>();
+	private readonly _awaitingRevival = new Map<string, () => void>();
 
 	private readonly _onNewResolverRegistered = this._register(new Emitter<{ readonly viewType: string }>());
 	public readonly onNewResolverRegistered = this._onNewResolverRegistered.event;
+
+	override dispose(): void {
+		for (const resume of this._awaitingRevival.values()) { resume(); }
+		this._awaitingRevival.clear();
+		this._resolvers.clear();
+		super.dispose();
+	}
 
 	register(viewType: string, resolver: IWebviewViewResolver): IDisposable {
 		if (this._resolvers.has(viewType)) {
@@ -113,10 +120,8 @@ export class WebviewViewService extends Disposable implements IWebviewViewServic
 
 		const pending = this._awaitingRevival.get(viewType);
 		if (pending) {
-			resolver.resolve(pending.webview, CancellationToken.None).then(() => {
-				this._awaitingRevival.delete(viewType);
-				pending.resolve();
-			});
+			this._awaitingRevival.delete(viewType);
+			pending();
 		}
 
 		return toDisposable(() => {
@@ -124,18 +129,29 @@ export class WebviewViewService extends Disposable implements IWebviewViewServic
 		});
 	}
 
-	resolve(viewType: string, webview: WebviewView, cancellation: CancellationToken): Promise<void> {
-		const resolver = this._resolvers.get(viewType);
-		if (!resolver) {
+	async resolve(viewType: string, webview: WebviewView, cancellation: CancellationToken): Promise<void> {
+		if (cancellation.isCancellationRequested || this._store.isDisposed) { return; }
+		if (!this._resolvers.has(viewType)) {
 			if (this._awaitingRevival.has(viewType)) {
 				throw new Error('View already awaiting revival');
 			}
 
+			// Only wait for registration here. The original caller must observe
+			// the same result and cancellation token even for a late resolver.
 			const { promise, resolve } = promiseWithResolvers<void>();
-			this._awaitingRevival.set(viewType, { webview, resolve });
-			return promise;
+			this._awaitingRevival.set(viewType, resolve);
+			const listener = cancellation.onCancellationRequested(() => {
+				if (this._awaitingRevival.get(viewType) === resolve) {
+					this._awaitingRevival.delete(viewType);
+					resolve();
+				}
+			});
+			try { await promise; } finally { listener.dispose(); }
 		}
 
+		if (cancellation.isCancellationRequested || this._store.isDisposed) { return; }
+		const resolver = this._resolvers.get(viewType);
+		if (!resolver) { throw new Error(`View resolver removed for ${viewType}`); }
 		return resolver.resolve(webview, cancellation);
 	}
 }

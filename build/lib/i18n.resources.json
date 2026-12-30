@@ -291,6 +291,10 @@
 			"project": "vscode-workbench"
 		},
 		{
+			"name": "vs/workbench/contrib/webviewView",
+			"project": "vscode-workbench"
+		},
+		{
 			"name": "vs/workbench/contrib/workspace",
 			"project": "vscode-workbench"
 		},

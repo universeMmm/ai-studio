@@ -1339,11 +1339,20 @@ suite('ChatModelSelectionLogic', () => {
 			assert.strictEqual(match?.metadata.id, 'gpt-4o');
 		});
 
-		test('mode forces model — copilot vendor shorthand works', () => {
-			const gpt = createModel('gpt-4o', 'GPT-4o');
-			// For copilot vendor, just the name works
-			const match = [gpt].find(m => ILanguageModelChatMetadata.matchesQualifiedName('GPT-4o', m.metadata));
-			assert.strictEqual(match?.metadata.id, 'gpt-4o');
+		test('mode forces model — an unqualified name belongs to the Studio selection even when another vendor offers it', () => {
+			const copilot = createModel('gpt-4o', 'GPT-4o');
+			const studio = createModel('studio-fixture', 'GPT-4o', { vendor: 'ai-studio' });
+			const matches = [copilot, studio].filter(m => ILanguageModelChatMetadata.matchesQualifiedName('GPT-4o', m.metadata));
+			assert.deepStrictEqual(matches, [studio]);
+			assert.ok(ILanguageModelChatMetadata.matchesQualifiedName('GPT-4o (copilot)', copilot.metadata));
+		});
+
+		test('Studio chat-only extensions stay selectable in the shared composer without enabling inline edit tools', () => {
+			const capabilities = { toolCalling: false, agentMode: false };
+			const studio = createModel('chat', 'Chat', { vendor: 'ai-studio', capabilities, studioExtension: { key: 'ai.fixture.example.chat/local', available: true } });
+			const other = createModel('other', 'Chat', { capabilities });
+			assert.deepStrictEqual(filterModelsForSession([studio, other], 'local', ChatModeKind.Agent, ChatAgentLocation.Chat), [studio]);
+			assert.deepStrictEqual(filterModelsForSession([studio, other], 'local', ChatModeKind.Agent, ChatAgentLocation.EditorInline), []);
 		});
 
 		test('mode forces model — nonexistent model gracefully misses', () => {

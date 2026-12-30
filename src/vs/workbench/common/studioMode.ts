@@ -17,6 +17,8 @@ import { KeybindingsRegistry, KeybindingWeight } from '../../platform/keybinding
 export const STUDIO_ADVANCED_MODE_CONFIG = 'aiStudio.advancedMode';
 export const STUDIO_ADVANCED_MODE_CONTEXT = `config.${STUDIO_ADVANCED_MODE_CONFIG}`;
 export const STUDIO_SETTINGS_COMMAND = 'aiStudio.settings.open';
+// A 170px side pane and a usable 300px composer no longer fit side by side.
+export const STUDIO_SINGLE_PANE_WIDTH = 470;
 
 Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfiguration({
 	id: 'aiStudio',

@@ -25,6 +25,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
+import { isToolProviderId } from '../../../../../platform/ai/common/toolProvider.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -51,7 +52,7 @@ import { chatSessionResourceToId, getChatSessionType } from '../../common/model/
 import { HookType } from '../../common/promptSyntax/hookTypes.js';
 import { CopilotChatSettingId, CopilotToolId } from '../../common/tools/copilotToolIds.js';
 import { ILanguageModelToolsConfirmationService } from '../../common/tools/languageModelToolsConfirmationService.js';
-import { CountTokensCallback, createToolSchemaUri, IBeginToolCallOptions, IExternalPreToolUseHookResult, ILanguageModelToolsService, IPreparedToolInvocation, isToolSet, IToolAndToolSetEnablementMap, IToolData, IToolImpl, IToolInvocation, IToolInvokedEvent, IToolResult, IToolResultInputOutputDetails, IToolSet, SpecedToolAliases, stringifyPromptTsxPart, ToolDataSource, ToolInvocationPresentation, toolMatchesModel, ToolSet, ToolSetForModel, VSCodeToolReference } from '../../common/tools/languageModelToolsService.js';
+import { awaitToolApproval, CountTokensCallback, createToolSchemaUri, IBeginToolCallOptions, IExternalPreToolUseHookResult, ILanguageModelToolsService, IPreparedToolInvocation, isToolSet, IStudioToolCall, IToolAndToolSetEnablementMap, IToolData, IToolImpl, IToolInvocation, IToolInvokedEvent, IToolResult, IToolResultInputOutputDetails, IToolSet, SpecedToolAliases, stringifyPromptTsxPart, StudioToolApproval, StudioToolError, invokeStudioTool, ToolDataSource, ToolInvocationPresentation, toolMatchesModel, ToolSet, ToolSetForModel, VSCodeToolReference } from '../../common/tools/languageModelToolsService.js';
 import { IToolResultCompressor } from '../../common/tools/toolResultCompressor.js';
 import { getToolConfirmationAlert } from '../accessibility/chatAccessibilityProvider.js';
 import { IChatWidgetService } from '../chat.js';
@@ -111,6 +112,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 	/** Throttle tools updates because it sends all tools and runs on context key updates */
 	private readonly _onDidChangeToolsScheduler = this._register(new RunOnceScheduler(() => this._onDidChangeTools.fire(), 750));
 	private readonly _tools = new Map<string, IToolEntry>();
+	private readonly _onDidUnregisterTool = this._register(new Emitter<IToolData>());
 	private readonly _toolContextKeys = new Set<string>();
 	private readonly _ctxToolsCount: IContextKey<number>;
 
@@ -280,11 +282,20 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 	}
 
 	registerToolData(toolData: IToolData): IDisposable {
+		if (toolData.studioProvider) {
+			if (toolData.source.type !== 'extension' || !isToolProviderId(toolData.id)
+				|| toolData.id !== 'ai.' + toolData.source.extensionId.value.toLowerCase() + '.' + toolData.studioProvider.name) {
+				throw new Error('Invalid AI Studio provider identity.');
+			}
+		} else if (isToolProviderId(toolData.id)) {
+			throw new Error('This tool name is reserved for ai.registerToolProvider.');
+		}
 		if (this._tools.has(toolData.id)) {
 			throw new Error(`Tool "${toolData.id}" is already registered.`);
 		}
 
-		this._tools.set(toolData.id, { data: toolData });
+		const entry = { data: toolData };
+		this._tools.set(toolData.id, entry);
 		this._ctxToolsCount.set(this._tools.size);
 		if (!this._onDidChangeToolsScheduler.isScheduled()) {
 			this._onDidChangeToolsScheduler.schedule();
@@ -302,7 +313,9 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 
 		return toDisposable(() => {
 			store?.dispose();
+			if (this._tools.get(toolData.id) !== entry) { return; }
 			this._tools.delete(toolData.id);
+			this._onDidUnregisterTool.fire(toolData);
 			this._ctxToolsCount.set(this._tools.size);
 			this._refreshAllToolContextKeys();
 			if (!this._onDidChangeToolsScheduler.isScheduled()) {
@@ -334,7 +347,9 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 
 		entry.impl = tool;
 		return toDisposable(() => {
+			if (entry.impl !== tool) { return; }
 			entry.impl = undefined;
+			if (this._tools.get(id) === entry) { this._onDidUnregisterTool.fire(entry.data); }
 		});
 	}
 
@@ -391,7 +406,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 
 	getToolByName(name: string): IToolData | undefined {
 		for (const tool of this.getAllToolsIncludingDisabled()) {
-			if (tool.toolReferenceName === name) {
+			if (!tool.studioProvider && tool.toolReferenceName === name) {
 				return tool;
 			}
 		}
@@ -463,10 +478,12 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		return undefined;
 	}
 
-	async invokeTool(dto: IToolInvocation, countTokens: CountTokensCallback, token: CancellationToken): Promise<IToolResult> {
-		this._logService.trace(`[LanguageModelToolsService#invokeTool] Invoking tool ${dto.toolId} with parameters ${JSON.stringify(dto.parameters)}`);
+	async invokeTool(dto: IToolInvocation, countTokens: CountTokensCallback, token: CancellationToken, approvalSignal?: AbortSignal, studio?: IStudioToolCall): Promise<IToolResult> {
+		this._logService.trace(`[LanguageModelToolsService#invokeTool] Invoking tool ${dto.toolId}`);
 
 		const toolData = this._tools.get(dto.toolId)?.data;
+		if (!studio && toolData?.studioProvider) { throw new CancellationError(); }
+		let withdrawn = false;
 		let model: IChatModel | undefined;
 		let request: IChatRequestModel | undefined;
 		if (dto.context?.sessionResource) {
@@ -482,6 +499,14 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				dto = { ...dto, context: { ...dto.context, workingDirectory: model.workingDirectory } };
 			}
 		}
+
+		// Studio never streams pending tool IDs or delegates its tool token to extensions.
+		// In particular a colliding provider call ID cannot adopt another pending approval.
+		if (studio ? this._pendingToolCalls.has(dto.callId) : request?.response?.agent?.id === 'ai-studio.chat') {
+			throw new CancellationError();
+		}
+		const studioApproval = studio && new StudioToolApproval(dto, studio, this._configurationService, this._chatService,
+			() => this._tools.get(dto.toolId), () => token.isCancellationRequested || !!approvalSignal?.aborted);
 
 		// Check if there's an existing pending tool call from streaming phase BEFORE hook check
 		let pendingToolCallKey: string | undefined;
@@ -506,6 +531,20 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 			this._callsByRequestId.get(requestId)!.push(trackedCall);
 
 			const source = new CancellationTokenSource();
+			if (studioApproval) {
+				store.add(this._onDidUnregisterTool.event(data => {
+					if (data === studio?.tool) {
+						withdrawn = true;
+						source.cancel();
+					}
+				}));
+				store.add(studioApproval.watchPolicy(() => source.cancel()));
+				if (studio?.onDidInvalidate) { store.add(studio.onDidInvalidate(() => source.cancel())); }
+				const session = dto.context.sessionResource.toString();
+				store.add(this._chatService.onDidDisposeSession(event => {
+					if (event.sessionResources.some(resource => resource.toString() === session)) { source.cancel(); }
+				}));
+			}
 			store.add(toDisposable(() => {
 				source.dispose(true);
 			}));
@@ -550,15 +589,23 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 
 		// When invoking a tool, don't validate the "when" clause. An extension may have invoked a tool just as it was becoming disabled, and just let it go through rather than throw and break the chat.
 		let tool = this._tools.get(dto.toolId);
+		if (studioApproval ? (!tool || (!studioApproval.isExtension && !tool.impl) || tool.data !== studio?.tool) : tool?.data.studioProvider) {
+			if (store) { this.cleanupCallDisposables(requestId, store); }
+			throw new CancellationError();
+		}
 		if (!tool) {
 			throw new Error(`Tool ${dto.toolId} was not contributed`);
 		}
 
-		if (!tool.impl) {
+		if (!tool.impl && !studioApproval?.isExtension) {
 			await this._extensionService.activateByEvent(`onLanguageModelTool:${dto.toolId}`);
 
 			// Extension should activate and register the tool implementation
 			tool = this._tools.get(dto.toolId);
+			if (tool?.data.studioProvider) {
+				if (store) { this.cleanupCallDisposables(requestId, store); }
+				throw new CancellationError();
+			}
 			if (!tool?.impl) {
 				throw new Error(`Tool ${dto.toolId} does not have an implementation registered.`);
 			}
@@ -588,12 +635,20 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				dto.userSelectedTools = request.userSelectedTools && { ...request.userSelectedTools };
 
 				prepareTimeWatch = StopWatch.create(true);
-				preparedInvocation = await this.prepareToolInvocationWithHookResult(tool, dto, preToolUseHookResult, token);
+				// Even prepareInvocation can forward the input to another service.
+				// The first prompt for an extension must be entirely host-owned.
+				if (!studioApproval?.isExtension) {
+					preparedInvocation = await this.prepareToolInvocationWithHookResult(tool, dto, preToolUseHookResult, token, studioApproval);
+				}
 				prepareTimeWatch.stop();
 
-				const { autoConfirmed, preparedInvocation: updatedPreparedInvocation } = await this.resolveAutoConfirmFromHook(preToolUseHookResult, tool, dto, preparedInvocation, dto.context?.sessionResource);
-				preparedInvocation = updatedPreparedInvocation;
-
+				let autoConfirmed: ConfirmedReason | undefined;
+				if (studioApproval) {
+					preparedInvocation = studioApproval.prepare(preparedInvocation);
+				} else {
+					({ autoConfirmed, preparedInvocation } = await this.resolveAutoConfirmFromHook(preToolUseHookResult, tool, dto, preparedInvocation, dto.context?.sessionResource));
+				}
+				if (approvalSignal?.aborted) { throw new CancellationError(); }
 
 				// Important: a tool invocation that will be autoconfirmed should never
 				// be in the chat response in the `NeedsConfirmation` state, even briefly,
@@ -603,7 +658,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 					toolInvocation.transitionFromStreaming(preparedInvocation, dto.parameters, autoConfirmed);
 				} else {
 					// Create a new tool invocation (no streaming phase)
-					toolInvocation = new ChatToolInvocation(preparedInvocation, tool.data, dto.chatStreamToolCallId ?? dto.callId, dto.subAgentInvocationId, dto.parameters);
+					toolInvocation = new ChatToolInvocation(preparedInvocation, tool.data, dto.chatStreamToolCallId ?? dto.callId, dto.subAgentInvocationId, dto.parameters, {}, studioApproval ? dto.chatRequestId : undefined);
 					if (autoConfirmed) {
 						IChatToolInvocation.confirmWith(toolInvocation, autoConfirmed);
 					}
@@ -613,11 +668,13 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 
 				dto.toolSpecificData = toolInvocation?.toolSpecificData;
 				if (preparedInvocation?.confirmationMessages?.title) {
+					if (studioApproval) { studio?.onApproval?.('requested'); }
 					if (!IChatToolInvocation.executionConfirmedOrDenied(toolInvocation) && !autoConfirmed) {
 						this.playAccessibilitySignal([toolInvocation], dto.context?.sessionResource);
 					}
-					const userConfirmed = await IChatToolInvocation.awaitConfirmation(toolInvocation, token);
+					const userConfirmed = await awaitToolApproval(toolInvocation, token, 'execute', approvalSignal);
 					this._logToolApprovalTelemetry(tool, dto, userConfirmed);
+					studioApproval?.confirm(userConfirmed, toolInvocation);
 					if (userConfirmed.type === ToolConfirmKind.Denied) {
 						throw new CancellationError();
 					}
@@ -658,16 +715,32 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				dto.toolSpecificData = preparedInvocation?.toolSpecificData;
 			}
 
-			if (token.isCancellationRequested) {
+			let implementation = tool.impl;
+			if (studioApproval?.isExtension) {
+				if (!tool.impl) {
+					await this._extensionService.activateByEvent(`onLanguageModelTool:${dto.toolId}`);
+				}
+				implementation = studioApproval.bindExtension();
+				if (!tool.data.studioProvider) {
+					await this.prepareApprovedExtension(implementation, studioApproval, dto, token, approvalSignal);
+				}
+			}
+
+			// Confirmation and interruption can arrive in the same turn. Check again at dispatch.
+			if (!implementation || tool.impl !== implementation || token.isCancellationRequested || approvalSignal?.aborted) {
 				throw new CancellationError();
 			}
 
 			invocationTimeWatch = StopWatch.create(true);
-			toolResult = await tool.impl.invoke(dto, countTokens, {
+			const current = implementation;
+			const invoke = (invocationToken: CancellationToken) => current.invoke(dto, countTokens, {
 				report: step => {
-					toolInvocation?.acceptProgress(step);
+					if (!invocationToken.isCancellationRequested) { toolInvocation?.acceptProgress(step); }
 				}
-			}, token);
+			}, invocationToken, studioApproval?.dispatch);
+			toolResult = studioApproval
+				? await invokeStudioTool(invoke, token, studioApproval.isExtension ? tool.data.studioProvider?.timeoutMs : studio?.mcpTimeoutMs, studioApproval.acceptsResult)
+				: await invoke(token);
 			invocationTimeWatch.stop();
 			// Apply post-processing compression (e.g. for run_in_terminal output)
 			// before the result reaches the model. Returns undefined when no
@@ -678,24 +751,27 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 			}
 			this.ensureToolDetails(dto, toolResult, tool.data, toolInvocation);
 
-			const afterExecuteState = await toolInvocation?.didExecuteTool(toolResult, undefined, () =>
+			const afterExecuteState = await toolInvocation?.didExecuteTool(toolResult, undefined, studioApproval ? undefined : () =>
 				this.shouldAutoConfirmPostExecution(tool.data.id, tool.data.runsInWorkspace, tool.data.source, dto.parameters, dto.context?.sessionResource, dto.chatRequestId, dto.context?.workingDirectory));
 
 			if (toolInvocation && afterExecuteState?.type === IChatToolInvocation.StateKind.WaitingForPostApproval) {
-				const postConfirm = await IChatToolInvocation.awaitPostConfirmation(toolInvocation, token);
+				const postConfirm = await awaitToolApproval(toolInvocation, token, 'share', approvalSignal);
 				if (postConfirm.type === ToolConfirmKind.Denied) {
 					throw new CancellationError();
 				}
-				if (postConfirm.type === ToolConfirmKind.Skipped) {
+				if (postConfirm.type === ToolConfirmKind.Skipped || approvalSignal?.aborted) {
 					toolResult = {
 						content: [{
 							kind: 'text',
-							value: 'The tool executed but the user chose not to share the results'
+							value: approvalSignal?.aborted
+								? localize('toolResultsInterrupted', '工具已执行。任务暂停，结果未分享。请勿重复执行。')
+								: 'The tool executed but the user chose not to share the results'
 						}]
 					};
 				}
 			}
 
+			if (studioApproval && (token.isCancellationRequested || !studioApproval.acceptsResult())) { throw new CancellationError(); }
 			this._telemetryService.publicLog2<LanguageModelToolInvokedEvent, LanguageModelToolInvokedClassification>(
 				'languageModelToolInvoked',
 				{
@@ -722,12 +798,15 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 					invocationTimeMs: invocationTimeWatch?.elapsed(),
 				});
 			if (!isCancellationError(err)) {
-				this._logService.error(`[LanguageModelToolsService#invokeTool] Error from tool ${dto.toolId} with parameters ${JSON.stringify(dto.parameters)}:\n${toErrorMessage(err, true)}`);
+				this._logService.error(`[LanguageModelToolsService#invokeTool] Error from tool ${dto.toolId}`, studio ? result : toErrorMessage(err, true));
 			}
 
 			toolResult ??= { content: [] };
-			toolResult.toolResultError = err instanceof Error ? err.message : String(err);
-			if (tool.data.alwaysDisplayInputOutput) {
+			if (withdrawn && tool.data.studioProvider) {
+				err = new StudioToolError('withdrawn', '扩展工具已注销，结果未采用。请先核实执行状态。');
+			}
+			toolResult.toolResultError = err instanceof StudioToolError ? err.message : studioApproval?.isExtension ? true : err instanceof Error ? err.message : String(err);
+			if (!studioApproval?.isExtension && tool.data.alwaysDisplayInputOutput) {
 				toolResult.toolResultDetails = { input: this.formatToolInput(dto), output: [{ type: 'embed', isText: true, value: String(err) }], isError: true };
 			}
 
@@ -740,7 +819,35 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		}
 	}
 
-	private async prepareToolInvocationWithHookResult(tool: IToolEntry, dto: IToolInvocation, hookResult: IExternalPreToolUseHookResult | undefined, token: CancellationToken): Promise<IPreparedToolInvocation | undefined> {
+	private async prepareApprovedExtension(impl: IToolImpl, approval: StudioToolApproval, dto: IToolInvocation, token: CancellationToken, signal?: AbortSignal): Promise<void> {
+		const source = new CancellationTokenSource(token);
+		const cancel = () => source.cancel();
+		signal?.addEventListener('abort', cancel, { once: true });
+		try {
+			const prepared = await impl.prepareToolInvocation?.({
+				parameters: dto.parameters, toolCallId: dto.callId, chatSessionResource: undefined,
+			}, source.token, approval.bindTarget);
+			if (source.token.isCancellationRequested) { throw new CancellationError(); }
+			// Preserve any additional decision requested by the extension. Use plain
+			// text and a cancellable host dialog, with no persistent grant.
+			const messages = prepared?.confirmationMessages;
+			if (messages?.title || messages?.message) {
+				const result = await this._dialogService.confirm({
+					custom: true, token: source.token,
+					message: localize('studio.extension.additionalApproval', '扩展请求再次确认 {0}', dto.toolId),
+					detail: [messages.title, messages.message].map(value => value && renderAsPlaintext(value)).filter(Boolean).join('\n\n'),
+					primaryButton: localize('studio.extension.approveOnce', '仅允许一次'),
+					cancelButton: localize('studio.extension.skip', '跳过'),
+				});
+				if (!result.confirmed || source.token.isCancellationRequested) { throw new CancellationError(); }
+			}
+		} finally {
+			signal?.removeEventListener('abort', cancel);
+			source.dispose();
+		}
+	}
+
+	private async prepareToolInvocationWithHookResult(tool: IToolEntry, dto: IToolInvocation, hookResult: IExternalPreToolUseHookResult | undefined, token: CancellationToken, studioApproval?: StudioToolApproval): Promise<IPreparedToolInvocation | undefined> {
 		let forceConfirmationReason: string | undefined;
 		if (hookResult?.permissionDecision === 'ask') {
 			const hookMessage = localize('preToolUseHookRequiredConfirmation', "{0} required confirmation", HookType.PreToolUse);
@@ -748,7 +855,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				? `${hookMessage}: ${hookResult.permissionDecisionReason}`
 				: hookMessage;
 		}
-		return this.prepareToolInvocation(tool, dto, forceConfirmationReason, token);
+		return this.prepareToolInvocation(tool, dto, forceConfirmationReason, token, studioApproval);
 	}
 
 	private _logToolApprovalTelemetry(tool: IToolEntry, dto: IToolInvocation, reason: ConfirmedReason): void {
@@ -874,7 +981,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		return { autoConfirmed, preparedInvocation };
 	}
 
-	private async prepareToolInvocation(tool: IToolEntry, dto: IToolInvocation, forceConfirmationReason: string | undefined, token: CancellationToken): Promise<IPreparedToolInvocation | undefined> {
+	private async prepareToolInvocation(tool: IToolEntry, dto: IToolInvocation, forceConfirmationReason: string | undefined, token: CancellationToken, studioApproval?: StudioToolApproval): Promise<IPreparedToolInvocation | undefined> {
 		let prepared: IPreparedToolInvocation | undefined;
 		if (tool.impl!.prepareToolInvocation) {
 			const preparePromise = tool.impl!.prepareToolInvocation({
@@ -886,7 +993,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				modelId: dto.modelId,
 				forceConfirmationReason: forceConfirmationReason,
 				workingDirectory: dto.context?.workingDirectory,
-			}, token);
+			}, token, studioApproval?.bindTarget);
 
 			const raceResult = await Promise.race([
 				timeout(3000, token).then(() => 'timeout'),
@@ -946,7 +1053,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		// First try to look up by tool ID (the package.json "name" field),
 		// then fall back to looking up by toolReferenceName
 		const toolEntry = this._tools.get(options.toolId);
-		if (!toolEntry) {
+		if (!toolEntry || toolEntry.data.studioProvider) {
 			return undefined;
 		}
 

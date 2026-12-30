@@ -33,6 +33,34 @@ suite('Request-scoped external tools', () => {
 		} finally { agent.dispose(); }
 	});
 
+	test('a project denial follows the registered identity to its alias, without changing the next request', async () => {
+		const deps = createAgentDeps();
+		let calls = 0;
+		const offered: string[][] = [];
+		deps.aiModelService.streamChat = (_messages, tools, _options, cb) => {
+			offered.push(tools.map(tool => tool.name));
+			if (offered.length === 1) { cb.onToolUse(definition.name, {}, 'forced'); cb.onDone('tool_use'); }
+			else { cb.onToken('done'); cb.onDone('end_turn'); }
+			return new AbortController();
+		};
+		const agent = createTestAgent(deps);
+		const adapter: AgentExternalTool = {
+			definition, identity: { type: 'mcp', id: 'host.project' },
+			invoke: async () => { calls++; return { text: 'called', outcome: 'success' }; },
+		};
+		try {
+			await agent.run('one', {
+				project: { trusted: true, config: { version: 1, disabledTools: ['mcp:host.project'] } },
+				externalTools: [adapter, { ...adapter, definition: { ...definition, name: 'read_file' } }],
+			});
+			assert.strictEqual(calls, 0);
+			assert.ok(agent.steps.some(step => step.type === 'tool_result' && step.content.includes('项目配置已禁用')));
+			await agent.run('two', { externalTools: [adapter] });
+			assert.deepStrictEqual(offered.map(tools => tools.includes(definition.name)), [false, false, true]);
+			assert.ok(offered.every(tools => tools.includes('read_file')));
+		} finally { agent.dispose(); }
+	});
+
 	test('capabilities do not leak into another request and cannot replace built-ins', async () => {
 		const deps = createAgentDeps();
 		let offered: AITool[] = [];

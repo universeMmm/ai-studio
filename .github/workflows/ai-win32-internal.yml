@@ -1,0 +1,141 @@
+name: AI Studio Windows x64 internal (unsigned)
+run-name: Unsigned internal user installer for ${{ github.sha }}
+
+# An Actions artifact is visible to repository readers. No release or signing step.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: Windows x64 user setup (internal, unsigned)
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      BUILD_SOURCEVERSION: ${{ github.sha }}
+    steps:
+      - name: Enable long paths on the hosted runner
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          architecture: x64
+          package-manager-cache: false
+
+      - name: Verify the clean revision, build plan and Windows SDK
+        run: |
+          $revision = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -cne $env:BUILD_SOURCEVERSION) { throw 'Checkout revision mismatch' }
+          $changes = git --no-optional-locks status --porcelain
+          if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Expected a clean checkout' }
+          $json = node scripts/ai-win32-internal.mjs $revision
+          if ($LASTEXITCODE -ne 0) { throw 'Build parameters failed validation' }
+          $plan = ConvertFrom-Json -InputObject ($json -join "`n")
+          if ((node -p process.platform) -ne $plan.platform -or (node -p process.arch) -ne $plan.arch) { throw 'Expected Windows x64' }
+          if ((node -p process.versions.node) -ne $plan.tools.node) { throw 'Unexpected Node.js version' }
+          $npmVersion = npm.cmd --version
+          if ($LASTEXITCODE -ne 0 -or [version]$npmVersion -ge [version]'11.2.0') { throw 'Unsupported npm version' }
+          if ((Test-Path -LiteralPath $plan.client) -or (Test-Path -LiteralPath (Split-Path -Path $plan.setup))) { throw 'Expected fresh output paths' }
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $tool = Get-ChildItem -Path (Join-Path $sdk '10.*\x64\signtool.exe') -File |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (-not $tool) { throw 'Packaging requires Windows SDK signtool.exe' }
+          $tool.Directory.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install native and extension dependencies for Electron
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm.cmd ci --no-audit --no-fund
+
+      - name: Check the local Inno compiler, build tasks and evidence checks
+        run: node --test test/integration/ai-package/win32-internal.test.mjs test/integration/ai-package/win32-workflow.test.mjs
+
+      - name: Build the x64 desktop product
+        id: client
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm.cmd run gulp vscode-win32-x64-min
+
+      - name: Prepare the updater
+        id: updater
+        run: npm.cmd run gulp vscode-win32-x64-inno-updater
+
+      - name: Run native x64 file tests and verify the packaged helper before Inno Setup
+        id: helper
+        run: |
+          & .\node_modules\.bin\tsgo.cmd --project test/unit/ai/tsconfig.json
+          if ($LASTEXITCODE -ne 0) { throw 'Native file test compilation failed' }
+          node node_modules/mocha/bin/mocha.js --ui tdd --timeout 20000 --fail-zero --forbid-pending --require ./test/unit/ai/bootstrap.mjs .build/test-ai/test/unit/ai/nativeFileWindows.test.js
+          if ($LASTEXITCODE -ne 0) { throw 'Windows native file regression failed' }
+          $raw = node test/integration/ai-package/check-win32-internal.mjs $env:BUILD_SOURCEVERSION --helper-only
+          if ($LASTEXITCODE -ne 0) { throw 'File helper inspection failed' }
+          $helper = ConvertFrom-Json -InputObject ($raw -join "`n")
+          if ($helper.arch -cne 'x64' -or $helper.sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Unexpected file helper' }
+          "sha256=$($helper.sha256)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Build the unsigned user installer
+        id: setup
+        run: npm.cmd run gulp vscode-win32-x64-user-setup
+
+      - name: Inspect files, verify unsigned status and record SHA-256
+        id: evidence
+        env:
+          EXPECTED_HELPER_SHA256: ${{ steps.helper.outputs.sha256 }}
+        run: |
+          $raw = node test/integration/ai-package/check-win32-internal.mjs $env:BUILD_SOURCEVERSION
+          if ($LASTEXITCODE -ne 0) { throw 'Package inspection failed' }
+          $report = ConvertFrom-Json -InputObject ($raw -join "`n")
+          $setup = '.build/win32-x64/user-setup/VSCodeSetup.exe'
+          if ($report.setup -cne $setup -or $report.commit -cne $env:GITHUB_SHA -or $report.releaseEligible) { throw 'Unexpected installer identity' }
+          $appStatus = (Get-AuthenticodeSignature -LiteralPath $report.client).Status.ToString()
+          $helper = $report.nativeFileHelper
+          $helperStatus = (Get-AuthenticodeSignature -LiteralPath $helper.path).Status.ToString()
+          $helperHash = (Get-FileHash -LiteralPath $helper.path -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($helperStatus -ne 'NotSigned' -or $helperHash -cne $helper.sha256 -or $helperHash -cne $env:EXPECTED_HELPER_SHA256) { throw 'Unexpected file helper signature or digest' }
+          $setupStatus = (Get-AuthenticodeSignature -LiteralPath $setup).Status.ToString()
+          if ($appStatus -notin @('Valid', 'NotSigned') -or $setupStatus -ne 'NotSigned') { throw 'Unexpected Authenticode status' }
+          $sha256 = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha256 -cne $report.sha256) { throw 'Installer SHA-256 mismatch' }
+          $receipt = [ordered]@{
+            distribution = 'internal-only'
+            releaseEligible = $false
+            run = $env:GITHUB_RUN_ID
+            attempt = $env:GITHUB_RUN_ATTEMPT
+            commit = $env:GITHUB_SHA
+            inspection = $report
+            authenticode = [ordered]@{ client = $appStatus; helper = $helperStatus; installer = $setupStatus }
+          }
+          $record = '.build/win32-x64/user-setup/internal-evidence.json'
+          $receipt | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $record -Encoding utf8NoBOM
+          "$sha256  VSCodeSetup.exe" | Set-Content -LiteralPath "$setup.sha256" -Encoding ascii
+          foreach ($file in @($record, "$setup.sha256", $setup)) {
+            if ((Get-Item -LiteralPath $file -ErrorAction Stop).Length -le 0) { throw 'Empty artifact file' }
+          }
+          "Unsigned internal installer for Windows x64. No release or Windows 11 installation approval. SHA-256 $sha256" |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Upload only the checked unsigned installer and its evidence
+        if: success() && steps.client.outcome == 'success' && steps.updater.outcome == 'success' && steps.helper.outcome == 'success' && steps.setup.outcome == 'success' && steps.evidence.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ai-studio-win32-x64-user-internal-unsigned-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            .build/win32-x64/user-setup/VSCodeSetup.exe
+            .build/win32-x64/user-setup/VSCodeSetup.exe.sha256
+            .build/win32-x64/user-setup/internal-evidence.json
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

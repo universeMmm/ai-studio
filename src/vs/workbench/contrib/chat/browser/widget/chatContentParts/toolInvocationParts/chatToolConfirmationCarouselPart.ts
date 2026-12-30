@@ -5,10 +5,11 @@
 
 import * as dom from '../../../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../../../base/browser/keyboardEvent.js';
+import { renderAsPlaintext } from '../../../../../../../base/browser/markdownRenderer.js';
 import { Button } from '../../../../../../../base/browser/ui/button/button.js';
 import { Codicon } from '../../../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../../../base/common/event.js';
-import { IMarkdownString } from '../../../../../../../base/common/htmlContent.js';
+import { MarkdownString } from '../../../../../../../base/common/htmlContent.js';
 import { KeyCode } from '../../../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../../base/common/observable.js';
@@ -545,33 +546,15 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		if (!messages?.title) {
 			return undefined;
 		}
-		return this.truncateTitle(this.toPlainText(messages.title));
+		// Preserve escaped identifiers and spaces in the actual, visible approval title.
+		const title = typeof messages.title === 'string' ? new MarkdownString(messages.title) : messages.title;
+		return this.truncateTitle(renderAsPlaintext(title, { useLinkFormatter: true }));
 	}
 
 	private truncateTitle(text: string): string {
 		text = text.replace(/\s+/g, ' ').trim();
 		const maxLength = 100;
 		return text.length > maxLength ? `${text.substring(0, maxLength)}\u2026` : text;
-	}
-
-	private toPlainText(message: string | IMarkdownString): string {
-		const markdown = typeof message === 'string' ? message : message.value;
-		return markdown
-			.replace(/\[([^\]]*)\]\(([^)]+)\)/g, (_match, text, url) => text || this.basename(url))
-			.replace(/\*\*([^*]+)\*\*/g, '$1')
-			.replace(/__([^_]+)__/g, '$1')
-			.replace(/`([^`]+)`/g, '$1')
-			.replace(/[\\*_#>]/g, '');
-	}
-
-	private basename(url: string): string {
-		try {
-			const path = decodeURIComponent(url.split('?')[0].split('#')[0]);
-			const segments = path.split('/').filter(Boolean);
-			return segments.at(-1) ?? url;
-		} catch {
-			return url;
-		}
 	}
 
 	private scrollToActiveSubagent(): void {

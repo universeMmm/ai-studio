@@ -301,7 +301,10 @@ abstract class BaseFocusAction extends Action2 {
 
 	private focusNextOrPreviousPart(layoutService: IWorkbenchLayoutService, editorService: IEditorService, next: boolean): void {
 		let currentlyFocusedPart: Parts | undefined;
-		if (editorService.activeEditorPane?.hasFocus() || layoutService.hasFocus(Parts.EDITOR_PART)) {
+		// A composite defers its blur notification. During fast keyboard
+		// navigation the previous editor can still report focus after the
+		// DOM has moved into a sidebar. Prefer the current, visible part.
+		if (layoutService.hasFocus(Parts.EDITOR_PART)) {
 			currentlyFocusedPart = Parts.EDITOR_PART;
 		} else if (layoutService.hasFocus(Parts.ACTIVITYBAR_PART)) {
 			currentlyFocusedPart = Parts.ACTIVITYBAR_PART;
@@ -313,6 +316,9 @@ abstract class BaseFocusAction extends Action2 {
 			currentlyFocusedPart = Parts.AUXILIARYBAR_PART;
 		} else if (layoutService.hasFocus(Parts.PANEL_PART)) {
 			currentlyFocusedPart = Parts.PANEL_PART;
+		} else if (editorService.activeEditorPane?.hasFocus()) {
+			// Embedded editors can hold focus outside the workbench DOM.
+			currentlyFocusedPart = Parts.EDITOR_PART;
 		}
 
 		layoutService.focusPart(currentlyFocusedPart ? this.findVisibleNeighbour(layoutService, currentlyFocusedPart, next) : Parts.EDITOR_PART, getActiveWindow());

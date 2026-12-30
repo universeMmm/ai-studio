@@ -4,17 +4,29 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../nls.js';
-import { getAICredentialTarget } from './aiSecurityConfiguration.js';
+import { getLocalModelEndpoint, getModelRequestKey } from './aiSecurityConfiguration.js';
+import { isModelContextWindow } from './contextCompaction.js';
+import { abortable } from './indexCancellation.js';
+import { type ModelCheckFailure, modelEndpoint } from './modelTransport.js';
 
 export interface DiscoveredModel {
 	readonly id: string;
 	readonly name?: string;
+	/** Total context window declared by this provider for this exact model. */
+	readonly contextWindowTokens?: number;
+}
+
+function declaredWindow(row: Record<string, unknown>): number | undefined {
+	const values = ['context_window', 'context_length'].filter(key => Object.hasOwn(row, key)).map(key => row[key]);
+	const [first] = values;
+	return isModelContextWindow(first) && values.every(value => value === first) ? first : undefined;
 }
 
 export interface ModelDiscoveryOptions {
 	readonly endpoint: string;
 	readonly apiType: string;
 	readonly apiKey?: string;
+	readonly allowKeyless?: boolean;
 	readonly signal?: AbortSignal;
 	readonly timeoutMs?: number;
 }
@@ -23,18 +35,30 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_MODELS = 10_000;
 const MAX_PAGES = 20;
 
-class ModelDiscoveryError extends Error { }
+export class ModelDiscoveryError extends Error {
+	constructor(message: string, readonly kind: ModelCheckFailure = 'protocol', readonly status?: number) { super(message); }
+}
+
+function httpFailure(status: number): ModelDiscoveryError {
+	if (status === 401 || status === 403) {
+		return new ModelDiscoveryError(localize('studio.models.authenticationFailed', '获取模型列表失败（HTTP {0}），请检查 API 密钥和访问权限。', status), 'authentication', status);
+	}
+	if (status === 404 || status === 405) {
+		return new ModelDiscoveryError(localize('studio.models.notSupported', '服务未提供模型列表接口（HTTP {0}），可继续手动输入模型 ID。', status), 'unsupported', status);
+	}
+	const issue = status === 408 ? 'timeout' : status === 429 ? 'rateLimit' : status >= 500 ? 'unavailable' : 'protocol';
+	return new ModelDiscoveryError(localize('studio.models.httpFailed', '获取模型列表失败（HTTP {0}），请稍后重试。', status), issue, status);
+}
 
 /** Fetch through the same Chromium session/system proxy as the model providers. */
 export async function discoverModels(options: ModelDiscoveryOptions): Promise<readonly DiscoveredModel[]> {
 	if (options.signal?.aborted) { throw new DOMException('Aborted', 'AbortError'); }
 	let url: URL;
 	try {
-		getAICredentialTarget(options.apiType, options.endpoint.trim());
-		url = new URL(options.endpoint.trim() || (options.apiType === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'));
-		if (url.hash) { throw new Error(); }
+		if (options.apiType !== 'openai' && options.apiType !== 'anthropic') { throw new Error(); }
+		url = modelEndpoint(options.endpoint.trim() || (options.apiType === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'));
 	} catch {
-		throw new ModelDiscoveryError(localize('studio.models.invalidEndpoint', '请输入有效的 HTTP(S) 服务地址，不要在地址中包含账号、密码或片段。'));
+		throw new ModelDiscoveryError(localize('studio.models.invalidEndpoint', '请输入有效的 HTTP(S) 服务地址，不要在地址中包含账号、密码或片段。'), 'invalidInput');
 	}
 	const path = url.pathname.replace(/\/+$/, '');
 	if (!path.endsWith('/models')) {
@@ -43,7 +67,13 @@ export async function discoverModels(options: ModelDiscoveryOptions): Promise<re
 		url.pathname = path;
 	}
 	const headers: Record<string, string> = { Accept: 'application/json' };
-	const apiKey = options.apiKey?.trim();
+	const endpoint = options.endpoint.trim();
+	let apiKey: string;
+	try {
+		apiKey = getModelRequestKey(options.apiType, endpoint, options.allowKeyless === true
+			? getLocalModelEndpoint(options.apiType, endpoint) ?? ''
+			: options.apiKey ?? '');
+	} catch { throw new ModelDiscoveryError(localize('studio.models.keyRequired', '请输入 API 密钥。仅本机回环地址可勾选免密连接。'), 'invalidInput'); }
 	if (options.apiType === 'anthropic') {
 		// Keep the existing provider's protocol version for compatible endpoints.
 		headers['anthropic-version'] = '2023-06-01';
@@ -66,14 +96,10 @@ export async function discoverModels(options: ModelDiscoveryOptions): Promise<re
 			controller.signal.throwIfAborted();
 			// Do not follow server-provided links or redirects with credentials. All
 			// pagination URLs are derived from the user-selected origin and path.
-			const response = await fetch(url.toString(), { method: 'GET', headers, signal: controller.signal, redirect: 'error', credentials: 'omit', cache: 'no-store' });
+			const response = await abortable(fetch(url.toString(), { method: 'GET', headers, signal: controller.signal, redirect: 'error', credentials: 'omit', cache: 'no-store' }), controller.signal);
 			if (!response.ok) {
-				await response.body?.cancel();
-				throw new ModelDiscoveryError(response.status === 401 || response.status === 403
-					? localize('studio.models.authenticationFailed', '获取模型列表失败（HTTP {0}），请检查 API 密钥和访问权限。', response.status)
-					: response.status === 404 || response.status === 405
-						? localize('studio.models.notSupported', '服务未提供模型列表接口（HTTP {0}），可继续手动输入模型 ID。', response.status)
-						: localize('studio.models.httpFailed', '获取模型列表失败（HTTP {0}），请稍后重试。', response.status));
+				void response.body?.cancel().catch(() => { });
+				throw httpFailure(response.status);
 			}
 			const data = await readJson(response, controller.signal, budget);
 			if (!isObject(data) || !Array.isArray(data.data)) { throw invalidResponse(); }
@@ -83,7 +109,15 @@ export async function discoverModels(options: ModelDiscoveryOptions): Promise<re
 				validRows++;
 				const id = row.id.trim();
 				const name = validString(row.display_name) ? row.display_name.trim() : validString(row.name) ? row.name.trim() : undefined;
-				if (!models.has(id)) { models.set(id, { id, ...(name && name !== id ? { name } : {}) }); }
+				const contextWindowTokens = declaredWindow(row);
+				const previous = models.get(id);
+				if (!previous) {
+					models.set(id, { id, ...(name && name !== id ? { name } : {}), ...(contextWindowTokens && { contextWindowTokens }) });
+				} else if (previous.contextWindowTokens !== undefined && previous.contextWindowTokens !== contextWindowTokens) {
+					// Duplicate rows (including later pages) must agree. Keep the first
+					// display name but never choose between conflicting declarations.
+					models.set(id, { id, ...(previous.name && { name: previous.name }) });
+				}
 				if (models.size > MAX_MODELS) { throw responseTooLarge(); }
 			}
 			if (data.data.length && !validRows) { throw invalidResponse(); }
@@ -97,11 +131,11 @@ export async function discoverModels(options: ModelDiscoveryOptions): Promise<re
 		throw responseTooLarge();
 	} catch (error) {
 		if (options.signal?.aborted) { throw new DOMException('Aborted', 'AbortError'); }
-		if (timedOut) { throw new ModelDiscoveryError(localize('studio.models.timeout', '获取模型列表超时，请检查服务地址或系统代理后重试。')); }
+		if (timedOut) { throw new ModelDiscoveryError(localize('studio.models.timeout', '获取模型列表超时，请检查服务地址或系统代理后重试。'), 'timeout'); }
 		if (error instanceof ModelDiscoveryError) { throw error; }
 		// Provider errors can echo request headers. Never display their body or the
 		// raw transport error, which may contain secrets from the configured URL.
-		throw new ModelDiscoveryError(localize('studio.models.networkError', '无法获取模型列表，请检查服务地址、网络和系统代理。为保护密钥，模型列表请求不接受重定向。'));
+		throw new ModelDiscoveryError(localize('studio.models.networkError', '无法获取模型列表，请检查服务地址、网络和系统代理。为保护密钥，模型列表请求不接受重定向。'), 'network');
 	} finally {
 		clearTimeout(timer);
 		options.signal?.removeEventListener('abort', cancel);
@@ -128,7 +162,7 @@ function responseTooLarge(): ModelDiscoveryError {
 async function readJson(response: Response, signal: AbortSignal, budget: { remaining: number }): Promise<unknown> {
 	const declaredLength = Number(response.headers.get('content-length'));
 	if (Number.isFinite(declaredLength) && declaredLength > budget.remaining) {
-		await response.body?.cancel();
+		void response.body?.cancel().catch(() => { });
 		throw responseTooLarge();
 	}
 	if (!response.body) { throw invalidResponse(); }
@@ -138,7 +172,7 @@ async function readJson(response: Response, signal: AbortSignal, budget: { remai
 	try {
 		while (true) {
 			signal.throwIfAborted();
-			const { done, value } = await reader.read();
+			const { done, value } = await abortable(reader.read(), signal);
 			if (done) { break; }
 			budget.remaining -= value.byteLength;
 			if (budget.remaining < 0) { throw responseTooLarge(); }
@@ -148,7 +182,7 @@ async function readJson(response: Response, signal: AbortSignal, budget: { remai
 		signal.throwIfAborted();
 		try { return JSON.parse(chunks.join('')); } catch { throw invalidResponse(); }
 	} finally {
-		await reader.cancel().catch(() => undefined);
+		void reader.cancel().catch(() => { });
 		reader.releaseLock();
 	}
 }

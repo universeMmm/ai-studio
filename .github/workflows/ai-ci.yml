@@ -9,6 +9,11 @@ on:
         description: Run the 100k-file and high-dimensional index stress suite
         type: boolean
         default: false
+      sandbox:
+        description: Native sandbox and desktop IPC acceptance (both targets Ubuntu 22.04 and Windows 2022)
+        type: choice
+        options: ['off', both, ubuntu-22.04, windows-2022, windows-2025]
+        default: 'off'
 
 permissions:
   contents: read
@@ -23,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15, windows-2022]
+        os: [ubuntu-22.04, "${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/native-acceptance-') && 'macos-15-intel' || 'macos-15' }}", windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -34,10 +39,33 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      # Core checks use portable JS and local HTTP fixtures. Do not rebuild
-      # Electron native modules or install every extension for this job.
+      # Core checks also compile the standalone native file helper. The
+      # Electron modules and built-in extensions are only needed by desktop.
+      - name: Install Linux file helper headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y g++ libssl-dev
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node scripts/check-ai-boundaries.mjs
+      - run: node --test test/integration/ai-security/ci-report.test.mjs
+      - run: node --test test/integration/ai-workbench/latency.test.mjs
+      - run: node --test test/integration/ai-workbench/projectSharing.test.mjs
+      - name: Test release evidence and retries with synthetic packages only
+        id: rehearsal
+        shell: bash
+        run: npm run --silent test:ai:release 2>&1 | tee ai-release-tests.log
+      - name: Keep offline release test results
+        if: always() && steps.rehearsal.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ai-release-tests-${{ matrix.os }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ai-release-tests.log
+          if-no-files-found: error
+          retention-days: 7
+      - name: Test Linux package layout and metadata without installing packages
+        if: runner.os == 'Linux'
+        run: |
+          npm ci --prefix build --ignore-scripts --no-audit --no-fund
+          node --test test/integration/ai-package/linux-*.test.mjs
       - run: npm run compile-check-ts-native
       - name: Run full AI regression
         if: runner.os != 'Windows'
@@ -45,6 +73,24 @@ jobs:
       - name: Run Windows index regression
         if: runner.os == 'Windows'
         run: npm run test:ai:index:unit
+      - name: Build the Windows x64 file helper
+        if: runner.os == 'Windows'
+        run: npm run build:ai:file
+      - name: Verify Windows native file operations and package metadata
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          node node_modules/mocha/bin/mocha.js --ui tdd --timeout 20000 --fail-zero --require ./test/unit/ai/bootstrap.mjs .build/test-ai/test/unit/ai/nativeFile.test.js
+          if ($LASTEXITCODE -ne 0) { throw 'Native file availability check failed' }
+          node node_modules/mocha/bin/mocha.js --ui tdd --timeout 20000 --fail-zero --forbid-pending --require ./test/unit/ai/bootstrap.mjs .build/test-ai/test/unit/ai/nativeFileWindows.test.js .build/test-ai/test/unit/ai/windowsFilePath.test.js
+          if ($LASTEXITCODE -ne 0) { throw 'Windows native file regression failed' }
+          node --test test/integration/ai-package/win32-internal.test.mjs test/integration/ai-package/win32-workflow.test.mjs
+      - name: Validate Windows NTFS Git snapshots and independent worktrees
+        if: runner.os == 'Windows'
+        run: node node_modules/mocha/bin/mocha.js --ui tdd --timeout 90000 --require ./test/unit/ai/bootstrap.mjs --fail-zero --forbid-pending .build/test-ai/test/unit/ai/sessionWorktrees.test.js .build/test-ai/test/unit/ai/turnPairStore.test.js
+      - name: Check command sandbox policy on Windows
+        if: runner.os == 'Windows'
+        run: node node_modules/mocha/bin/mocha.js --ui tdd --timeout 20000 --require ./test/unit/ai/bootstrap.mjs .build/test-ai/test/unit/ai/commandSandbox.test.js
 
   desktop:
     name: Desktop index (${{ matrix.os }})
@@ -52,12 +98,21 @@ jobs:
       # A dedicated validation branch can run stress before this workflow is
       # merged into the default branch (required for workflow_dispatch).
       INDEX_STRESS: ${{ (github.event_name == 'workflow_dispatch' && inputs.index_stress) || startsWith(github.head_ref || github.ref_name, 'codex/index-stress-') }}
+      # Allow testing the new dispatch options before they reach the default
+      # branch. Only a push to the opt-in namespace can enable this path.
+      SANDBOX: ${{ (github.event_name == 'workflow_dispatch' && (inputs.sandbox == matrix.os || (inputs.sandbox == 'both' && matrix.os != 'macos-15'))) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/native-acceptance-') && !startsWith(matrix.os, 'macos-')) }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15, windows-2022]
+        # Keep Server 2022 as the baseline. An explicit recheck can use a newer
+        # hosted image if the bundled SDK rejects that Windows build.
+        os: >-
+          ${{ fromJSON(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/native-acceptance-')
+            && '["ubuntu-22.04","macos-15-intel","windows-2022","windows-2025"]'
+            || inputs.sandbox == 'windows-2025' && '["ubuntu-22.04","macos-15","windows-2025"]'
+            || '["ubuntu-22.04","macos-15","windows-2022"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Enable long checkout paths on Windows
         if: runner.os == 'Windows'
@@ -80,8 +135,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential g++ pkg-config python-is-python3 libx11-dev libxkbfile-dev libsecret-1-dev libkrb5-dev libgtk-3-0 libgbm1 libnss3 libasound2 xvfb xauth
+          sudo apt-get install -y build-essential g++ libssl-dev pkg-config python-is-python3 libx11-dev libxkbfile-dev libsecret-1-dev libkrb5-dev libgtk-3-0 libgbm1 libnss3 libasound2 xvfb xauth fonts-noto-cjk
+      - name: Install Linux sandbox prerequisites
+        if: runner.os == 'Linux' && env.SANDBOX == 'true'
+        run: sudo apt-get install -y bubblewrap socat
       - name: Install desktop and extension dependencies
+        id: dependencies
         # npm run electron prepares the development binary used by every test.
         # Avoid downloading an unused second copy in node_modules/electron.
         env:
@@ -92,7 +151,15 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Compile desktop and built-in extensions
         run: npm run compile
+      # The gulp client build omits test/**. The two renderer suites also
+      # import test-only helpers and must use a test-inclusive client build.
+      - name: Transpile macOS client with renderer test modules
+        if: runner.os == 'macOS'
+        run: |
+          npm run transpile-client
+          test -s out/vs/workbench/test/common/utils.js
       - name: Prepare development Electron
+        id: electron
         run: npm run electron
       # Uses a temporary profile, synthetic skill and local MCP/model fixtures.
       # Public web search and SDK migration trials remain explicit manual checks.
@@ -102,9 +169,51 @@ jobs:
       - name: Test Linux index under a virtual display
         if: runner.os == 'Linux'
         run: xvfb-run -a -s "-screen 0 1280x960x24" npm run test:ai:index
+      - name: Test URI provider isolation, recovery and navigation
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:index:uri
+      - name: Test language-specific embeddings, failure recovery and restart
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:index:routes
+      - name: Test Linux language-specific embeddings and restart
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:index:routes
+      - name: Test syntax indexing and line navigation
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:index:syntax
+      - name: Test Linux syntax indexing and line navigation
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:index:syntax
+      - name: Test Linux URI provider isolation, recovery and navigation
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:index:uri
       - name: Test skills and MCP through the real workbench
         if: runner.os == 'macOS'
         run: npm run test:ai:capabilities
+      - name: Test independent MCP startup, approval and cancellation
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:mcp:lifecycle
+      - name: Test Linux MCP connections under a virtual display
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:mcp:lifecycle
+      - name: Test macOS native MCP isolation and desktop stdio lifecycle
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: |
+          npm run test:ai:mcp:isolation
+          npm run test:ai:mcp:stdio
+      - name: Test one-time approvals with a local extension
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: npm run test:ai:extensions
       - name: Stress test 100k files and high-dimensional vectors
         if: env.INDEX_STRESS == 'true' && runner.os != 'Linux'
         timeout-minutes: 45
@@ -116,8 +225,502 @@ jobs:
       - name: Verify stress metrics and summarize this platform
         if: always() && env.INDEX_STRESS == 'true'
         run: node test/integration/ai-index/stress/ci-report.mjs
+      - name: Compare foreground and worker index queries
+        if: env.INDEX_STRESS == 'true' && runner.os != 'Linux'
+        timeout-minutes: 15
+        run: npm run test:ai:index:compare
+      - name: Compare Linux index queries under a virtual display
+        if: env.INDEX_STRESS == 'true' && runner.os == 'Linux'
+        timeout-minutes: 15
+        run: xvfb-run -a -s "-screen 0 1280x960x24" npm run test:ai:index:compare
       - name: Verify and summarize this platform's index report
         run: node test/integration/ai-index/ci-report.mjs
+      - name: Probe bundled sandbox runtime and host support
+        id: sandbox
+        if: "!cancelled() && env.SANDBOX == 'true'"
+        run: node test/integration/ai-security/ci-report.mjs probe
+      - name: Test native sandbox isolation and cancellation
+        if: "!cancelled() && steps.dependencies.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
+        timeout-minutes: 10
+        run: npm run test:ai:security
+      - name: Test model collaboration in a temporary project
+        id: team_project
+        if: "!cancelled() && steps.dependencies.outcome == 'success' && (runner.os == 'macOS' || steps.sandbox.outputs.ready == 'true')"
+        timeout-minutes: 5
+        run: npm run test:ai:model-team-project
+      - name: Measure two loopback providers and four parallel research tasks
+        if: "!cancelled() && steps.team_project.outcome == 'success'"
+        timeout-minutes: 3
+        run: node scripts/ai-team-latency.mjs
+      # Collect IPC evidence independently even if a native assertion failed.
+      # An unsupported image can still prove that no command was started
+      # and that unrelated tasks/edits survived. This cannot pass acceptance.
+      - name: Test Windows sandbox through the workbench
+        if: "!cancelled() && runner.os == 'Windows' && steps.electron.outcome == 'success' && steps.sandbox.outcome == 'success'"
+        timeout-minutes: 10
+        run: npm run test:ai:security:desktop
+      - name: Test Linux sandbox through the workbench
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
+        timeout-minutes: 10
+        run: xvfb-run -a -s "-screen 0 1280x960x24" npm run test:ai:security:desktop
+      - name: Require native and desktop sandbox evidence
+        if: always() && env.SANDBOX == 'true'
+        run: node test/integration/ai-security/ci-report.mjs verify
+      - name: Archive sandbox reports including unsupported hosts
+        if: always() && env.SANDBOX == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-security-report-${{ matrix.os }}
+          path: |
+            .build/ai-security/capabilities.json
+            .build/ai-security/report.json
+            .build/ai-security/desktop-report.json
+            .build/ai-security/acceptance.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+      - name: Test desktop edit review and file versions
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:edit-review
+      - name: Test Linux edit review under a virtual display
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:edit-review
+      - name: Test notebook cell review, conflicts and undo
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:notebook
+      - name: Test Linux notebook cell review, conflicts and undo
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:notebook
+      - name: Test versioned task artifacts and exports
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:artifacts
+      - name: Test Linux versioned task artifacts and exports
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:artifacts
+      - name: Test selective offline session exports
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:sharing
+      - name: Test Linux selective offline session exports
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:sharing
+      - name: Test sandboxed PDF page selection and cancellation
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:pdf
+      - name: Check submitted PDF page ranges and tracked source versions across restart
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:pdf -- --review
+      - name: Test Linux PDF page selection under a virtual display
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:pdf
+      - name: Check Linux PDF page ranges, tracked source versions and retry after restart
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:pdf -- --review
+      - name: Test multi-root edit conflicts and unsaved files
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:edit-review -- --multi-root
+      - name: Test Linux multi-root edit conflicts and unsaved files
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:edit-review -- --multi-root
+      - name: Check single-file access, review, cancellation and undo outside the workspace
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:external-file
+      - name: Verify the real single-file approval deadline
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:external-file -- --expiry
+      - name: Check single-file access and undo under a Linux virtual display
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:external-file
+      - name: Test tree and webview provider lifecycles
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: >-
+          VSCODE_SKIP_PRELAUNCH=1 bash ./scripts/test.sh
+          --run src/vs/workbench/api/test/browser/extHostTreeViews.test.ts
+          --run src/vs/workbench/api/test/browser/mainThreadTreeViews.test.ts
+          --run src/vs/workbench/test/browser/treeview.test.ts
+          --run src/vs/workbench/api/test/browser/extHostWebview.test.ts
+          --run src/vs/workbench/contrib/webviewView/test/browser/webviewViewService.test.ts
+      - name: Check Studio home, navigation, composer and zoom on Windows
+        if: "!cancelled() && runner.os == 'Windows' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:home-layout
+      - name: Check Studio home, navigation, composer and zoom in Linux Electron
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" npm run test:ai:home-layout
+      - name: Check Studio home, zoom, title bar and reduced effects in macOS windows
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:home-layout && npm run test:ai:reduced-appearance && npm run test:ai:window-chrome
+      - name: Check grouped settings, model forms and composer menus in macOS windows
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:settings-layout && npm run test:ai:model-layout && npm run test:ai:composer-appearance
+      - name: Test keyboard navigation, task review and accessible status updates
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 10
+        run: npm run test:ai:keyboard && npm run test:ai:keyboard -- --accessible
+      - name: Test Linux keyboard navigation, task review and accessible status updates
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 10
+        run: |
+          xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:keyboard
+          xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:keyboard -- --accessible
+      - name: Test local recovery of extension trees and webviews
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:extension-recovery && npm run test:ai:webview-recovery
+      - name: Test Linux recovery of extension trees and webviews
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: |
+          xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:extension-recovery
+          xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:webview-recovery
+      - name: Test project settings, inherited instructions and restricted workspaces
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:project-configuration
+      - name: Test Linux project settings, inherited instructions and restricted workspaces
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:project-configuration
+      - name: Test chat request parsing, queues and retries
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: >-
+          VSCODE_SKIP_PRELAUNCH=1 bash ./scripts/test.sh
+          --run src/vs/workbench/contrib/chat/test/common/chatService/chatService.test.ts
+          --run src/vs/workbench/contrib/chat/test/common/requestParser/chatRequestParser.test.ts
+          --run src/vs/workbench/contrib/aiChat/test/browser/studioMcp.test.ts
+          --run src/vs/workbench/contrib/mcp/test/common/studioMcpSandbox.test.ts
+          --run src/vs/workbench/contrib/mcp/test/common/studioMcpStart.test.ts
+          --run src/vs/workbench/contrib/mcp/test/common/mcpServerConnection.test.ts
+          --run src/vs/workbench/contrib/mcp/test/common/mcpServerRequestHandler.test.ts
+      - name: Test Studio slash completions, project selection and literal arguments
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:slash-commands
+      - name: Test Linux Studio slash completions, project selection and literal arguments
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:slash-commands
+      - name: Review slash command definitions across restarts
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:slash-commands -- --review
+      - name: Review Linux slash command definitions across restarts
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:slash-commands -- --review
+      - name: Test project memory isolation, recall and revocation
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:project-memory
+      - name: Test Linux project memory isolation, recall and revocation
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:project-memory
+      - name: Check submitted project memory after restart, edits and deletion
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:project-memory -- --review && npm run test:ai:project-memory -- --review --template
+      - name: Check Linux project memory after restart, edits and deletion
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: |
+          xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:project-memory -- --review
+          xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:project-memory -- --review --template
+      - name: Test skill selection, origin, permissions and cancellation
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:agent-skills
+      - name: Test Linux skill selection, origin, permissions and cancellation
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:agent-skills
+      - name: Test extension tool providers, approvals and withdrawal
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:tool-providers
+      - name: Test Linux tool provider lifecycle
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:tool-providers
+      - name: Test extension models, streaming, withdrawal and history
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:llm-providers
+      - name: Test Linux model provider lifecycle
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:llm-providers
+      - name: Test middleware with extension models, stable tools and commands
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:agent-middleware
+      - name: Test Linux agent middleware and extension compatibility
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:agent-middleware
+      - name: Test concurrent research, messages, dependency ordering and targeted retry
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:delegation
+      - name: Test Linux research delegation and cancellation
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:delegation
+      - name: Test background ownership, approvals, cancellation and restart
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:background-tasks
+      - name: Test Linux background tasks and restart
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:background-tasks
+      - name: Test project workflow approvals, checkpoints and restart
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:workflows
+      - name: Test Linux project workflows and restart
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:workflows
+      - name: Test scheduled delivery, two windows, approval and restart
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:workflow-schedules
+      - name: Test Linux scheduled delivery, two windows, approval and restart
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:workflow-schedules
+      - name: Test empty workspace, approvals, blocked command, undo and restore
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:project-journey
+      - name: Check parallel reads, interrupted streaming and restart
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:run-events
+      - name: Check Linux parallel reads, interrupted streaming and restart
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:run-events
+      - name: Test caller lookup and invalidation with the bundled language service
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:callers
+      - name: Test Linux caller lookup and invalidation with the bundled language service
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:callers
+      - name: Test project selection, chat file summaries and review
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 10
+        run: npm run test:ai:projects
+      - name: Test Linux project selection, chat file summaries and review
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 10
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:projects
+      - name: Review grouped file changes in both themes and narrow windows
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:projects -- --review-ui
+      - name: Review Linux file changes in both themes and narrow windows
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:projects -- --review-ui
+      - name: Recover remaining editor changes after interrupted task undo
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:projects -- --undo-retry
+      - name: Recover Linux editor changes after interrupted task undo
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:projects -- --undo-retry
+      - name: Test isolated sessions, Git checkout selection and restart
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:session-worktree && npm run test:ai:session-worktree:multi
+      - name: Test Windows multi-root worktree selection without a model
+        if: "!cancelled() && runner.os == 'Windows' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:session-worktree:multi
+      - name: Test isolated sessions and sandboxed commands on Windows
+        if: "!cancelled() && runner.os == 'Windows' && steps.electron.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
+        timeout-minutes: 9
+        run: npm run test:ai:session-worktree
+      - name: Test Linux multi-root worktree selection without a model
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:session-worktree:multi
+      - name: Test isolated sessions and sandboxed commands on Linux
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:session-worktree
+      - name: Test delegated worktree retention and cleanup
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: npm run test:ai:delegated-worktree
+      - name: Test delegated worktree retention and cleanup on Linux
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:delegated-worktree
+      - name: Test task undo with delegated edits and sandboxed output
+        if: "!cancelled() && steps.electron.outcome == 'success' && (runner.os == 'macOS' || (runner.os == 'Windows' && steps.sandbox.outputs.ready == 'true'))"
+        timeout-minutes: 8
+        run: npm run test:ai:projects -- --attribution-only
+      - name: Test Linux task undo with delegated edits and sandboxed output
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:projects -- --attribution-only
+      - name: Test offline comparison and read-only previews
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 10
+        run: npm run test:ai:comparison
+      - name: Test Linux offline comparison under a virtual display
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 10
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:comparison
+      - name: Test serial comparison and conditional undo in temporary repositories
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 10
+        run: npm run test:ai:comparison:live
+      - name: Test Linux serial comparison and conditional undo under a virtual display
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 10
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:comparison:live
+      - name: Rerun the paging example with a loopback model and sandboxed checks
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:comparison:rerun
+      - name: Rerun the paging example with sandboxed checks on Linux
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
+        timeout-minutes: 5
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:comparison:rerun
+      - name: Compare two selections from a real chat in isolated worktrees
+        if: "!cancelled() && steps.electron.outcome == 'success' && (runner.os == 'macOS' || (runner.os == 'Windows' && steps.sandbox.outputs.ready == 'true'))"
+        timeout-minutes: 9
+        run: npm run test:ai:comparison:turn
+      - name: Compare two selections with Linux sandboxed checks
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
+        timeout-minutes: 9
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:comparison:turn
+      - name: Compare models for one selection with isolated failure and cancellation
+        if: "!cancelled() && steps.electron.outcome == 'success' && (runner.os == 'macOS' || (runner.os == 'Windows' && steps.sandbox.outputs.ready == 'true'))"
+        timeout-minutes: 7
+        run: npm run test:ai:comparison:models
+      - name: Compare models with Linux sandboxed checks
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
+        timeout-minutes: 7
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:comparison:models
+      - name: Start a single-machine latency series
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        run: echo "AI_LATENCY_SERIES=$(node -p 'crypto.randomUUID()')" >> "$GITHUB_ENV"
+      - name: Test first use, model setup and input history
+        id: workbench
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 10
+        run: npm run test:ai:workbench
+      - name: Test scoped session reading against a loopback model
+        id: reading
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:session-reading
+      - name: Verify eight batches and a stop during the fourth request
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:session-reading -- --eight-batches
+      - name: Reuse an explicit session source after restart
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:session-reuse
+      - name: Check nested deletion before and after restart
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:session-reuse -- --nested
+      - name: Keep a cyclic reference inside the selected message after restart
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:session-reuse -- --cycle
+      - name: Check separate excerpts from the same message in a narrow window and after restart
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:session-reuse -- --ranges
+      - name: Verify submitted paste prefixes and embedded images across restart
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:session-reuse -- --inline
+      - name: Check explicit cross-workspace references and current project tools
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:session-cross
+      - name: Check delivery and retry of an explicitly addressed message between two workspaces
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:delegation-peer
+      - name: Restore references after closing and reopening the source workspace
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:session-cross -- --restart
+      - name: Follow only selected nested references across windows and prune deleted branches
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:session-cross -- --mixed
+      - name: Summarize desktop latency observations
+        if: "!cancelled() && runner.os == 'macOS' && steps.workbench.outcome == 'success' && steps.reading.outcome == 'success'"
+        run: |
+          node scripts/ai-latency.mjs --check-current .build/ai-workbench/report.json .build/ai-session-reading/report.json > .build/ai-workbench/latency-summary.json
+          node scripts/ai-latency.mjs --check-current --markdown .build/ai-workbench/report.json .build/ai-session-reading/report.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Test native inline completions against a loopback model
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:inline-completion
+      - name: Check the built-in chat agent and legacy entry points
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:compatibility
+      - name: Check Linux chat shortcuts and legacy entry points
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:compatibility
+      - name: Review an agent edit against before and after diagnostic snapshots
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:run-checks
+      - name: Check option to compare named Node tests and verify rollback
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:command-checks
+      - name: Check task dependencies with a simulated missing sandbox prerequisite
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 5
+        run: npm run test:ai:sandbox-unavailable
+      - name: Test legacy credential recovery with synthetic credentials
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:credentials
+      - name: Test model discovery and streamed checks against loopback providers
+        if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:model-checks
       - name: Upload desktop test report
         if: always()
         uses: actions/upload-artifact@v4
@@ -125,7 +728,157 @@ jobs:
           name: ai-desktop-report-${{ matrix.os }}
           path: |
             .build/ui-redesign/studio-mcp-runtime-report.json
+            .build/ai-capabilities/extension-report.json
+            .build/ai-capabilities/isolation-report.json
+            .build/ai-mcp-lifecycle/report.json
+            .build/ai-mcp-lifecycle/*.png
+            .build/ai-mcp-stdio/report.json
             .build/ui-redesign/studio-index-runtime-report.json
+            .build/ui-redesign/studio-index-uri-report.json
+            .build/ai-index-routes/report.json
+            .build/ai-index-routes/*.png
+            .build/ai-index-syntax/report.json
+            .build/ai-index-syntax/*.png
+            .build/ui-redesign/studio-index-uri-*.png
             .build/ai-index-stress/*.json
+            .build/ai-team-latency/*/*.json
+            .build/ai-team-latency/*/summary.md
+            .build/ai-index-compare/*.json
+            .build/ai-edit-review/report.json
+            .build/ai-edit-review/inline-*.png
+            .build/ai-edit-review-multi/report.json
+            .build/ai-edit-review-multi/inline-*.png
+            .build/ai-external-file/report.json
+            .build/ai-external-file/*.png
+            .build/ai-external-file-expiry/report.json
+            .build/ai-external-file-expiry/*.png
+            .build/ai-inline-completion/report.json
+            .build/ai-inline-completion/*.png
+            .build/ai-compatibility/report.json
+            .build/ai-compatibility/*.png
+            .build/ai-home-layout/
+            .build/ai-settings-layout/
+            .build/ai-model-layout/
+            .build/ai-composer-appearance/
+            .build/ai-reduced-appearance/
+            .build/ai-window-chrome/
+            .build/ai-keyboard/after/report.json
+            .build/ai-keyboard/after/*.png
+            .build/ai-keyboard/accessible/report.json
+            .build/ai-keyboard/accessible/*.png
+            .build/ai-extension-recovery/report.json
+            .build/ai-extension-recovery/*.png
+            .build/ai-webview-recovery/report.json
+            .build/ai-webview-recovery/*.png
+            .build/ai-project-configuration/report.json
+            .build/ai-project-configuration/*.png
+            .build/ai-slash-commands/report.json
+            .build/ai-slash-commands/*.png
+            .build/ai-slash-commands-review/report.json
+            .build/ai-slash-commands-review/*.png
+            .build/ai-project-memory/report.json
+            .build/ai-project-memory/*.png
+            .build/ai-project-memory-review/report.json
+            .build/ai-project-memory-review/*.png
+            .build/ai-project-template-review/report.json
+            .build/ai-project-template-review/*.png
+            .build/ai-agent-skills/report.json
+            .build/ai-agent-skills/*.png
+            .build/ai-tool-providers/report.json
+            .build/ai-tool-providers/*.png
+            .build/ai-llm-providers/report.json
+            .build/ai-llm-providers/*.png
+            .build/ai-agent-middleware/report.json
+            .build/ai-agent-middleware/*.png
+            .build/ai-delegation/report.json
+            .build/ai-delegation/*.png
+            .build/ai-background-tasks/report.json
+            .build/ai-background-tasks/*.png
+            .build/ai-workflows/report.json
+            .build/ai-workflows/*.png
+            .build/ai-workflow-schedules/report.json
+            .build/ai-workflow-schedules/*.png
+            .build/ai-notebook/report.json
+            .build/ai-notebook/*.png
+            .build/ai-artifacts/report.json
+            .build/ai-artifacts/*.png
+            .build/ai-sharing/report.json
+            .build/ai-sharing/*.png
+            .build/ai-pdf/report.json
+            .build/ai-pdf/*.png
+            .build/ai-pdf-review/report.json
+            .build/ai-pdf-review/*.png
+            .build/ai-delegation-peer/report.json
+            .build/ai-delegation-peer/*.png
+            .build/ai-run-checks/report.json
+            .build/ai-run-checks/*.png
+            .build/ai-command-checks/report.json
+            .build/ai-command-checks/*.png
+            .build/ai-sandbox-unavailable/report.json
+            .build/ai-sandbox-unavailable/*.png
+            .build/ai-project-journey/report.json
+            .build/ai-project-journey/*.png
+            .build/ai-run-events/report.json
+            .build/ai-run-events/*.png
+            .build/ai-callers/report.json
+            .build/ai-callers/*.png
+            .build/ai-projects/report.json
+            .build/ai-projects/summary-*.png
+            .build/ai-projects/start-review-*.png
+            .build/ai-projects-review/report.json
+            .build/ai-projects-review/*.png
+            .build/ai-projects-undo-retry/report.json
+            .build/ai-projects-undo-retry/*.png
+            .build/ai-projects-attribution/report.json
+            .build/ai-projects-attribution/*.png
+            .build/ai-session-worktree/report.json
+            .build/ai-session-worktree/*.png
+            .build/ai-session-worktree-multi/report.json
+            .build/ai-session-worktree-multi/*.png
+            .build/ai-delegated-worktree/report.json
+            .build/ai-delegated-worktree/*.png
+            .build/ai-comparison/after/report.json
+            .build/ai-comparison/after/checks-*.png
+            .build/ai-comparison/after/code-*.png
+            .build/ai-comparison/after/case-*.png
+            .build/ai-comparison/after/setup-missing-model-*.png
+            .build/ai-comparison/live/report.json
+            .build/ai-comparison/live/*.png
+            .build/ai-comparison/rerun/report.json
+            .build/ai-comparison/rerun/*.png
+            .build/ai-comparison/turn/report.json
+            .build/ai-comparison/turn/*.png
+            .build/ai-comparison/models/report.json
+            .build/ai-comparison/models/*.png
+            .build/ai-workbench/report.json
+            .build/ai-workbench/latency-summary.json
+            .build/ai-workbench/request-detail.png
+            .build/ai-workbench/run-result*.png
+            .build/ai-workbench/run-controls.png
+            .build/ai-session-reading/report.json
+            .build/ai-session-reading/*.png
+            .build/ai-session-reading-eight/report.json
+            .build/ai-session-reading-eight/*.png
+            .build/ai-session-reuse/report.json
+            .build/ai-session-reuse/*.png
+            .build/ai-session-nested/report.json
+            .build/ai-session-nested/*.png
+            .build/ai-session-cycle/report.json
+            .build/ai-session-cycle/*.png
+            .build/ai-session-ranges/report.json
+            .build/ai-session-ranges/*.png
+            .build/ai-inline-inputs/report.json
+            .build/ai-inline-inputs/*.png
+            .build/ai-session-cross/report.json
+            .build/ai-session-cross/*.png
+            .build/ai-session-cross-restart/report.json
+            .build/ai-session-cross-restart/*.png
+            .build/ai-session-cross-mixed/report.json
+            .build/ai-session-cross-mixed/*.png
+            .build/ai-model-checks/report.json
+            .build/ai-model-checks/*.png
+            .build/ai-credential-recovery/report.json
+            .build/ai-credential-recovery/*.png
+          include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7

@@ -24,11 +24,55 @@ export interface IValidator {
 	(value: string, report: (message: string) => void): void;
 }
 
-export function getVariableNameValidator(stylesheet = ''): IValidator {
-	// Custom properties declared by this stylesheet are valid alongside theme tokens.
-	// Ignore comments so a commented-out declaration does not hide a misspelling.
+function declaredVariables(stylesheet: string): string[] {
 	const declarations = stylesheet.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/(?:^|[;{])\s*(--[\w.-]+)\s*:/gm);
-	const allVariables = new Set([...getKnownVariableNames(), ...Array.from(declarations, match => match[1])]);
+	return Array.from(declarations, match => match[1]);
+}
+
+// These components inherit custom properties from a host rendered by another
+// module. Import just the host rule, never the entire stylesheet or a prefix.
+const studioHosts = [
+	{
+		consumer: /^(?:(?:aiChat|aiContextView|aiDiffApply|studioShell)\/browser|chat\/browser\/(?:widget|chatManagement))\/media\/[^/]+\.css$/,
+		file: 'studioShell/browser/media/studioShell.css', selector: '.monaco-workbench',
+	},
+	{
+		consumer: /^(?:aiChat\/browser\/media\/studio(?:BackgroundTasks|DeleteApproval|ExecutionControls)|chat\/browser\/widget\/media\/studio(?:DraftRemoval|PdfSelection))\.css$/,
+		file: 'aiChat/browser/media/studioWorkspace.css', selector: '.monaco-workbench .studio-chat-editor',
+	},
+	{
+		consumer: /^aiChat\/browser\/media\/studioSessionWorktree\.css$/,
+		file: 'aiChat/browser/media/studioNavigation.css', selector: '.monaco-workbench .studio-session-navigation.studio-navigation-v2',
+	},
+	{
+		consumer: /^studioShell\/browser\/media\/studioPagingRun\.css$/,
+		file: 'studioShell/browser/media/studioComparison.css', selector: '.studio-comparison',
+	},
+];
+
+const hostVariables = new Map<string, string[]>();
+function inheritedVariables(relativePath: string): string[] {
+	const prefix = 'src/vs/workbench/contrib/';
+	const normalized = relativePath.replaceAll('\\', '/');
+	if (!normalized.startsWith(prefix)) { return []; }
+	const file = normalized.slice(prefix.length);
+	const names: string[] = [];
+	for (const host of studioHosts) {
+		if (!host.consumer.test(file) || file === host.file) { continue; }
+		let declared = hostVariables.get(host.file);
+		if (!declared) {
+			const css = readFileSync(path.join(import.meta.dirname, '../../..', prefix, host.file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+			const rule = Array.from(css.matchAll(/([^{}]+)\{([^{}]*)\}/g)).find(match => match[1].trim() === host.selector);
+			declared = declaredVariables(rule?.[2] ?? '');
+			hostVariables.set(host.file, declared);
+		}
+		names.push(...declared);
+	}
+	return names;
+}
+
+export function getVariableNameValidator(stylesheet = '', relativePath = ''): IValidator {
+	const allVariables = new Set([...getKnownVariableNames(), ...declaredVariables(stylesheet), ...inheritedVariables(relativePath)]);
 	return (value: string, report: (unknwnVariable: string) => void) => {
 		RE_VAR_PROP.lastIndex = 0; // reset lastIndex just to be sure
 		let match;

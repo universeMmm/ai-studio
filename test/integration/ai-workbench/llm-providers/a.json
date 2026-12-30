@@ -1,0 +1,32 @@
+{
+	"name": "chat-a",
+	"publisher": "fixture",
+	"displayName": "对话提供方 A",
+	"version": "1.0.0",
+	"engines": {
+		"vscode": "^1.100.0"
+	},
+	"main": "./extension.js",
+	"enabledApiProposals": [
+		"aiLLMProvider"
+	],
+	"activationEvents": [
+		"onStartupFinished"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false
+		}
+	},
+	"studioExample": {
+		"port": 46591,
+		"provider": {
+			"id": "catalog",
+			"label": "对话提供方 A",
+			"target": "loop-a",
+			"capabilities": {
+				"tools": false
+			}
+		}
+	}
+}

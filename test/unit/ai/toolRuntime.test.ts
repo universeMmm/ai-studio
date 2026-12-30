@@ -192,6 +192,42 @@ suite('Tool runtime', () => {
 		} finally { listener.dispose(); agent.dispose(); }
 	});
 
+	for (const setting of ['ai.commandApproval', 'ai.commandSandbox', 'workspace']) {
+		test('command approval is bound to its recorded execution and expires when ' + setting + ' changes', async () => {
+			const { agent, deps, invoked } = scripted(cb => emitCalls(cb, call('test', 'run_command', { command: 'npm test' })), finish);
+			const config = deps.configurationService as unknown as MockConfigurationService;
+			config.setValue('ai.commandSandbox', 'required');
+			config.setValue('ai.commandApproval', 'all');
+			const approvals: CommandApprovalRequest[] = [];
+			const listener = agent.onDidRequestCommandApproval(request => {
+				approvals.push(request);
+				if (setting === 'workspace') {
+					deps.workspaceContextService.getWorkspace = () => ({ folders: [] }) as unknown as ReturnType<typeof deps.workspaceContextService.getWorkspace>;
+				} else {
+					config.setValue(setting, setting === 'ai.commandSandbox' ? 'off' : 'none');
+				}
+				agent.respondToCommandApproval(request.requestId, true);
+				agent.respondToCommandApproval(request.requestId, true);
+			});
+			try {
+				const run = agent.run('check', { sessionId: 'approval-fixture', history: [] });
+				const executionId = agent.execution!.id;
+				await run;
+				assert.equal(approvals.length, 1);
+				const [approval] = approvals;
+				assert.equal(approval.executionId, executionId);
+				assert.equal(approval.sessionId, 'approval-fixture');
+				assert.equal(approval.toolCallId, 'test');
+				assert.equal(approval.purpose, 'test');
+				assert.equal(approval.sandbox, 'required');
+				assert.equal(approval.kind, 'command');
+				assert.deepEqual(approval.writeRoots, [approval.cwd]);
+				assert.equal(agent.steps.find(step => step.type === 'tool_result')?.code, 'studio.commandNotRun');
+				assert.match(String(results(invoked[1])[0].content), /^\[denied\].*已变化/);
+			} finally { listener.dispose(); agent.dispose(); }
+		});
+	}
+
 	test('plan review tokens reject a late answer from another session', async () => {
 		const plan: ModelTurn = cb => emitCalls(cb, call('mode', 'EnterPlanMode'));
 		const present: ModelTurn = cb => emitCalls(cb, call('plan', 'ExitPlanMode', { content: '计划' }));

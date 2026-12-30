@@ -2,8 +2,7 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { spawnSync } from 'child_process';
-import path from 'path';
+import { getDependencyFiles } from './dependency-files.ts';
 import { getChromiumSysroot, getVSCodeSysroot } from './debian/install-sysroot.ts';
 import { generatePackageDeps as generatePackageDepsDebian } from './debian/calculate-deps.ts';
 import { generatePackageDeps as generatePackageDepsRpm } from './rpm/calculate-deps.ts';
@@ -11,7 +10,6 @@ import { referenceGeneratedDepsByArch as debianGeneratedDeps } from './debian/de
 import { referenceGeneratedDepsByArch as rpmGeneratedDeps } from './rpm/dep-lists.ts';
 import { type DebianArchString, isDebianArchString } from './debian/types.ts';
 import { isRpmArchString, type RpmArchString } from './rpm/types.ts';
-import product from '../../product.json' with { type: 'json' };
 
 // A flag that can easily be toggled.
 // Make sure to compile the build directory after toggling the value.
@@ -38,31 +36,11 @@ export async function getDependencies(packageType: 'deb' | 'rpm', buildDir: stri
 		if (!isDebianArchString(arch)) {
 			throw new Error('Invalid Debian arch string ' + arch);
 		}
-	}
-	if (packageType === 'rpm' && !isRpmArchString(arch)) {
+	} else if (!isRpmArchString(arch)) {
 		throw new Error('Invalid RPM arch string ' + arch);
 	}
 
-	// Get the files for which we want to find dependencies.
-	const canAsar = false; // TODO@esm ASAR disabled in ESM
-	const nativeModulesPath = path.join(buildDir, 'resources', 'app', canAsar ? 'node_modules.asar.unpacked' : 'node_modules');
-	const findResult = spawnSync('find', [nativeModulesPath, '-name', '*.node']);
-	if (findResult.status) {
-		console.error('Error finding files:');
-		console.error(findResult.stderr.toString());
-		return [];
-	}
-
-	const appPath = path.join(buildDir, applicationName);
-	// Add the native modules
-	const files = findResult.stdout.toString().trimEnd().split('\n');
-	// Add the tunnel binary.
-	files.push(path.join(buildDir, 'bin', product.tunnelApplicationName));
-	// Add the main executable.
-	files.push(appPath);
-	// Add chrome sandbox and crashpad handler.
-	files.push(path.join(buildDir, 'chrome-sandbox'));
-	files.push(path.join(buildDir, 'chrome_crashpad_handler'));
+	const files = getDependencyFiles(buildDir, applicationName, arch);
 
 	// Generate the dependencies.
 	let dependencies: Set<string>[];

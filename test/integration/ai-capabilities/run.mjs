@@ -13,17 +13,31 @@ import { _electron } from 'playwright';
 
 const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-capabilities-'));
 const profile = path.join(tmp, 'profile'), workspace = path.join(tmp, 'workspace');
-const report = { checks: {}, methods: [], calls: [], proxyConnections: 0, errors: [] };
+const report = { checks: {}, methods: [], calls: [], callTargets: [], failedRefreshes: 0, proxyConnections: 0, errors: [] };
 const sockets = new Set();
 let app, page, stage = 'setup';
+let eventsA, failRefreshA = false;
 const origin = http.createServer(async (req, res) => {
+	const peer = req.url === '/mcp-b';
+	if (!peer && req.method === 'GET' && req.url === '/mcp') {
+		// Streamable HTTP backchannel for an actual server-initiated catalog refresh.
+		eventsA = res;
+		res.writeHead(200, { 'content-type': 'text/event-stream' });
+		res.write(': connected\n\n');
+		return;
+	}
 	if (req.method !== 'POST') { res.writeHead(req.method === 'DELETE' ? 200 : 405).end(); return; }
 	let body = ''; for await (const chunk of req) { body += chunk; }
 	const msg = JSON.parse(body); report.methods.push(msg.method);
 	if (msg.id === undefined) { res.writeHead(202).end(); return; }
 	const answer = result => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }));
-	if (msg.method === 'initialize') { return answer({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'Studio MCP fixture', version: '1.0.0' } }); }
+	if (msg.method === 'initialize') { return answer({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: { listChanged: !peer } }, serverInfo: { name: 'Studio MCP fixture', version: '1.0.0' } }); }
 	if (msg.method === 'tools/list') {
+		if (!peer && failRefreshA) {
+			report.failedRefreshes++;
+			res.writeHead(503).end('Fixture A offline');
+			return;
+		}
 		return answer({
 			tools: [
 				{ name: 'fixture_read', description: 'Read fixture data', inputSchema: { type: 'object', properties: { value: { anyOf: [{ type: 'string' }, { type: 'number' }] } }, required: ['value'] }, annotations: { readOnlyHint: true, openWorldHint: false } },
@@ -32,7 +46,12 @@ const origin = http.createServer(async (req, res) => {
 			]
 		});
 	}
-	if (msg.method === 'tools/call') { report.calls.push(msg.params.name); return answer({ content: [{ type: 'text', text: msg.params.name === 'fixture_failure' ? 'fixture failed' : 'MCP_RESULT_' + msg.params.arguments.value }], isError: msg.params.name === 'fixture_failure' }); }
+	if (msg.method === 'tools/call') {
+		report.calls.push(msg.params.name);
+		report.callTargets.push(req.url);
+		const text = msg.params.name === 'fixture_failure' ? 'fixture failed' : (peer ? 'MCP_B_RESULT_' : 'MCP_RESULT_') + msg.params.arguments.value;
+		return answer({ content: [{ type: 'text', text }], isError: msg.params.name === 'fixture_failure' });
+	}
 	if (msg.method === 'ping') { return answer({}); }
 	res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'not found' } }));
 });
@@ -71,11 +90,14 @@ try {
 	await page.evaluate(async port => {
 		const base = location.href.split('/out/')[0] + '/out/'; const load = name => import(base + name);
 		const [contrib, registry, mcp, tools, models, agent, aiModel, commands, obs, uri, cancel, bridge, ext, widget, chatService] = await Promise.all([
-			load('vs/workbench/common/contributions.js'), load('vs/workbench/contrib/mcp/common/mcpRegistryTypes.js'), load('vs/workbench/contrib/mcp/common/mcpTypes.js'), load('vs/workbench/contrib/chat/common/tools/languageModelToolsService.js'), load('vs/workbench/contrib/chat/common/languageModels.js'), load('vs/workbench/contrib/chat/common/participants/chatAgents.js'), load('vs/platform/ai/browser/aiModelService.js'), load('vs/platform/commands/common/commands.js'), load('vs/base/common/observable.js'), load('vs/base/common/uri.js'), load('vs/base/common/cancellation.js'), load('vs/workbench/contrib/aiChat/browser/studioMcpTools.js'), load('vs/workbench/services/extensions/common/extensions.js'), load('vs/workbench/contrib/chat/browser/chat.js'), load('vs/workbench/contrib/chat/common/chatService/chatService.js'),
+			load('vs/workbench/common/contributions.js'), load('vs/workbench/contrib/mcp/common/mcpRegistryTypes.js'), load('vs/workbench/contrib/mcp/common/mcpTypes.js'), load('vs/workbench/contrib/chat/common/tools/languageModelToolsService.js'), load('vs/workbench/contrib/chat/common/languageModels.js'), load('vs/workbench/contrib/chat/common/participants/chatAgents.js'), load('vs/platform/ai/browser/aiModelService.js'), load('vs/platform/commands/common/commands.js'), load('vs/base/common/observable.js'), load('vs/base/common/uri.js'), load('vs/base/common/cancellation.js'), load('vs/workbench/contrib/aiChat/browser/studioExternalTools.js'), load('vs/workbench/services/extensions/common/extensions.js'), load('vs/workbench/contrib/chat/browser/chat.js'), load('vs/workbench/contrib/chat/common/chatService/chatService.js'),
 		]);
-		contrib.WorkbenchContributionsRegistry.INSTANCE.instantiationService.invokeFunction(a => { window.cap = { registry: a.get(registry.IMcpRegistry), mcp: a.get(mcp.IMcpService), tools: a.get(tools.ILanguageModelToolsService), models: a.get(models.ILanguageModelsService), agents: a.get(agent.IChatAgentService), model: a.get(aiModel.IAIModelService), commands: a.get(commands.ICommandService), extensions: a.get(ext.IExtensionService), widgets: a.get(widget.IChatWidgetService), chat: a.get(chatService.IChatService), chatService, obs, URI: uri.URI, token: cancel.CancellationToken.None, createTools: bridge.createStudioMcpTools }; });
+		contrib.WorkbenchContributionsRegistry.INSTANCE.instantiationService.invokeFunction(a => { window.cap = { registry: a.get(registry.IMcpRegistry), mcp: a.get(mcp.IMcpService), tools: a.get(tools.ILanguageModelToolsService), models: a.get(models.ILanguageModelsService), agents: a.get(agent.IChatAgentService), model: a.get(aiModel.IAIModelService), commands: a.get(commands.ICommandService), extensions: a.get(ext.IExtensionService), widgets: a.get(widget.IChatWidgetService), chat: a.get(chatService.IChatService), chatService, obs, URI: uri.URI, token: cancel.CancellationToken.None, createTools: bridge.createStudioExternalTools }; });
 		const c = window.cap; await c.extensions.whenInstalledExtensionsRegistered();
-		c.registration = c.registry.registerCollection({ id: 'fixture-collection', label: 'Fixture', remoteAuthority: null, trustBehavior: 0, scope: 1, configTarget: 3, order: 1, serverDefinitions: obs.observableValue('fixture', [{ id: 'fixture-server', label: 'Fixture Server', cacheNonce: 'v1', launch: { type: 2, uri: c.URI.parse('http://mcp-fixture.invalid:' + port + '/mcp'), headers: [] } }]) });
+		const server = (id, label, route) => ({ id, label, cacheNonce: 'v1', launch: { type: 2, uri: c.URI.parse('http://mcp-fixture.invalid:' + port + route), headers: [] } });
+		c.registration = c.registry.registerCollection({ id: 'fixture-collection', label: 'Fixture', remoteAuthority: null, trustBehavior: 0, scope: 1, configTarget: 3, order: 1, serverDefinitions: obs.observableValue('fixture', [
+			server('fixture-server', 'Fixture Server', '/mcp'), server('fixture-peer', 'Peer Server', '/mcp-b'),
+		]) });
 		await c.commands.executeCommand('ai.chat.open');
 		c.widget = c.widgets.lastFocusedWidget ?? await c.widgets.revealWidget();
 		c.chatModel = c.widget.viewModel.model;
@@ -91,13 +113,30 @@ try {
 	await page.evaluate(() => window.cap.commands.executeCommand('workbench.mcp.startServer', 'fixture-server', { waitForLiveTools: true }));
 	await page.waitForFunction(() => [...window.cap.tools.getTools(undefined)].filter(t => t.source.type === 'mcp').length === 3);
 	assert.ok(report.proxyConnections > 0); assert.ok(report.methods.includes('initialize')); report.checks.nativeMcpDiscoveryThroughProxy = true;
+	const waitForApproval = async (id, expected) => {
+		await page.waitForFunction(id => window.cap.nativeRequest.response.response.value.some(part => part.kind === 'toolInvocation'
+			&& part.toolCallId === id && part.state?.get().type === 1), id, { polling: 100, timeout: 12000 });
+		assert.deepEqual(report.calls, expected);
+	};
+	const decide = async (id, expected, allow) => {
+		await waitForApproval(id, expected);
+		await page.evaluate(({ id, allow }) => {
+			const c = window.cap;
+			const part = c.nativeRequest.response.response.value.find(item => item.kind === 'toolInvocation' && item.toolCallId === id);
+			c.chatService.IChatToolInvocation.confirmWith(part, { type: allow ? c.chatService.ToolConfirmKind.UserAction : c.chatService.ToolConfirmKind.Denied });
+		}, { id, allow });
+	};
 	stage = 'core agent calls real MCP';
-	const result = await page.evaluate(async () => {
+	const readPromise = page.evaluate(async () => {
 		const c = window.cap; const offers = []; let turn = 0, returned = '';
 		Object.defineProperty(c.model, 'streamChat', { configurable: true, value: (messages, tools, _options, cb) => { offers.push(tools.map(t => t.name)); if (turn++ === 0) { const tool = tools.find(t => t.name.includes('fixture_read')); if (!tool) { throw Error('MCP tool not offered'); } cb.onToolUse(tool.name, { value: 42 }, 'fixture-call'); cb.onDone('tool_use'); } else { returned = JSON.stringify(messages.at(-1)); cb.onToken('done'); cb.onDone('end_turn'); } return new AbortController(); } });
 		const result = await c.agents.invokeAgent('ai-studio.chat', c.request, () => { }, [], c.token);
 		return { result, offers, returned };
 	});
+	await decide('fixture-call', [], true);
+	const result = await readPromise;
+	assert.deepEqual(report.calls, ['fixture_read']);
+	report.checks.nativeReadHintRequiresApproval = true;
 	assert.equal(result.result.errorDetails, undefined); assert.match(result.returned, /MCP_RESULT_42/); assert.ok(report.calls.includes('fixture_read')); report.checks.coreAgentExecutesNativeMcp = true;
 	stage = 'discovered skill enters canonical agent';
 	const skill = await page.evaluate(async skillPath => {
@@ -124,21 +163,86 @@ try {
 	});
 	assert.equal(deselected.outcome, 'denied'); report.checks.midRequestDeselectionPreventsExecution = true;
 	stage = 'error forwarding';
-	const failure = await page.evaluate(async () => { const c = window.cap, tool = c.createTools(c.request, c.tools, c.models).find(t => t.definition.name.includes('fixture_failure')); return tool.invoke({ id: 'failure', name: tool.definition.name, input: {} }, new AbortController().signal); });
+	const failurePromise = page.evaluate(async () => { const c = window.cap; c.addRequest('Verify failure'); const tool = c.createTools(c.request, c.tools, c.models).find(t => t.definition.name.includes('fixture_failure')); return tool.invoke({ id: 'failure', name: tool.definition.name, input: {} }, new AbortController().signal); });
+	await decide('failure', ['fixture_read'], true);
+	const failure = await failurePromise;
+	assert.deepEqual(report.calls, ['fixture_read', 'fixture_failure']);
 	assert.equal(failure.outcome, 'error'); assert.match(failure.text, /fixture failed/); report.checks.mcpErrorPreserved = true;
 	stage = 'denied tool approval';
 	const deniedPromise = page.evaluate(async () => { const c = window.cap, tool = c.createTools(c.request, c.tools, c.models).find(t => t.definition.name.includes('fixture_write')); return tool.invoke({ id: 'denied', name: tool.definition.name, input: {} }, new AbortController().signal); });
-	await page.waitForFunction(() => window.cap.nativeRequest.response.response.value.some(part => part.kind === 'toolInvocation' && part.state?.get().type === 1), undefined, { polling: 100 });
-	await page.evaluate(() => {
-		const c = window.cap, part = c.nativeRequest.response.response.value.find(part => part.kind === 'toolInvocation' && part.toolCallId === 'denied');
-		c.chatService.IChatToolInvocation.confirmWith(part, { type: c.chatService.ToolConfirmKind.Denied });
-	});
+	await decide('denied', ['fixture_read', 'fixture_failure'], false);
 	const denied = await deniedPromise; assert.equal(denied.outcome, 'denied'); assert.ok(!report.calls.includes('fixture_write')); report.checks.nativeApprovalDenialPreventsExecution = true;
 	stage = 'mid-request disabled and cancellation';
 	const disabled = await page.evaluate(async () => { const c = window.cap, tool = c.createTools(c.request, c.tools, c.models)[0]; c.mcp.enablementModel.setEnabled('fixture-server', 0); await new Promise(r => setTimeout(r, 30)); return tool.invoke({ id: 'disabled', name: tool.definition.name, input: {} }, new AbortController().signal); });
 	assert.equal(disabled.outcome, 'denied'); report.checks.disabledToolCannotExecute = true;
 	const cancelled = await page.evaluate(async () => { const c = window.cap; c.mcp.enablementModel.setEnabled('fixture-server', 2); await new Promise(r => setTimeout(r, 30)); const tool = c.createTools(c.request, c.tools, c.models)[0], controller = new AbortController(); controller.abort(); return tool.invoke({ id: 'cancelled', name: tool.definition.name, input: {} }, controller.signal); });
 	assert.equal(cancelled.outcome, 'cancelled'); report.checks.cancelledToolCannotExecute = true;
+	assert.deepEqual(report.calls, ['fixture_read', 'fixture_failure']);
+	stage = 'same-name MCP tools retain independent origins';
+	await page.evaluate(() => window.cap.commands.executeCommand('workbench.mcp.startServer', 'fixture-peer', { waitForLiveTools: true }));
+	const [a, b] = await page.evaluate(() => {
+		const c = window.cap;
+		c.addRequest('Check same-name MCP tools');
+		c.readTool = id => c.createTools(c.request, c.tools, c.models).find(t => t.identity.id === id);
+		return ['fixture-server', 'fixture-peer'].map(server => {
+			const native = [...c.tools.getTools(undefined)].find(t => t.source.type === 'mcp' && t.source.definitionId === server && t.displayName === 'fixture_read');
+			const { name, description } = c.readTool(native.id).definition;
+			return { server, id: native.id, name, description };
+		});
+	});
+	assert.notEqual(a.id, b.id);
+	assert.notEqual(a.name, b.name);
+	assert.match(a.description, /Fixture Server/);
+	assert.match(b.description, /Peer Server/);
+	report.checks.sameNameMcpToolsDistinct = true;
+	const invokeRead = (tool, id) => page.evaluate(({ tool, id }) => {
+		// Use the original model name, even if the catalog has refreshed meanwhile.
+		return window.cap.readTool(tool.id).invoke({ id, name: tool.name, input: { value: 42 } }, new AbortController().signal);
+	}, { tool, id });
+	const checkApproval = async (id, tool) => {
+		await waitForApproval(id, ['fixture_read', 'fixture_failure']);
+		const approval = await page.evaluate(id => {
+			const part = window.cap.nativeRequest.response.response.value.find(item => item.kind === 'toolInvocation' && item.toolCallId === id);
+			if (id === 'stale-a') { window.cap.originalApproval = part; }
+			return { id: part.toolId, server: part.source.definitionId, message: part.state.get().confirmationMessages.message.value.replaceAll('\\', '') };
+		}, id);
+		assert.equal(approval.id, tool.id);
+		assert.equal(approval.server, tool.server);
+		assert.ok(approval.message.includes('mcp:fixture-collection:' + tool.server), approval.message);
+	};
+	stage = 'MCP A fails to refresh while its approval is pending';
+	const stale = invokeRead(a, 'stale-a');
+	await checkApproval('stale-a', a);
+	assert.ok(eventsA && !eventsA.destroyed);
+	failRefreshA = true;
+	eventsA.write('data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n');
+	await page.waitForFunction(() => {
+		const server = window.cap.mcp.servers.get().find(s => s.definition.id === 'fixture-server');
+		const state = server.connectionState.get();
+		return state.state === 3 /* Error */ && state.message.includes('503') && server.cacheState.get() === 1 /* Cached */;
+	});
+	assert.equal(report.failedRefreshes, 1);
+	stage = 'late approval for offline MCP A cannot authorize MCP B';
+	const independent = invokeRead(b, 'independent-b');
+	await checkApproval('independent-b', b);
+	// A may already be dismissed. Deliver the late click to the original
+	// invocation object, never whichever approval happens to be visible now.
+	const originAfterFailure = await page.evaluate(() => {
+		const { chatService, originalApproval } = window.cap;
+		chatService.IChatToolInvocation.confirmWith(originalApproval, { type: chatService.ToolConfirmKind.UserAction });
+		return { id: originalApproval.toolId, server: originalApproval.source.definitionId };
+	});
+	assert.deepEqual(originAfterFailure, { id: a.id, server: a.server });
+	assert.equal((await stale).outcome, 'denied');
+	await checkApproval('independent-b', b);
+	report.checks.failedMcpRefreshDoesNotTransferApproval = true;
+	await decide('independent-b', ['fixture_read', 'fixture_failure'], true);
+	const peerResult = await independent;
+	assert.equal(peerResult.outcome, 'success');
+	assert.match(peerResult.text, /MCP_B_RESULT_42/);
+	assert.deepEqual(report.calls, ['fixture_read', 'fixture_failure', 'fixture_read']);
+	assert.deepEqual(report.callTargets, ['/mcp', '/mcp', '/mcp-b']);
+	report.checks.sameNameMcpPeerWorksWhileOffline = true;
 	report.pass = true;
 } catch (error) {
 	report.failure = { stage, message: error.stack }; process.exitCode = 1;

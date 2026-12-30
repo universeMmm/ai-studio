@@ -290,6 +290,8 @@ export interface ICustomDialogOptions {
 	readonly classes?: string[];
 	readonly icon?: ThemeIcon;
 	readonly disableCloseAction?: boolean;
+	/** Disable the macOS Don't Save shortcut if the second button grants permission. */
+	readonly disableCommandD?: boolean;
 }
 
 export interface ICustomDialogMarkdown {

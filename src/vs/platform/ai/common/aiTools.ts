@@ -5,10 +5,18 @@
 
 /*---------------------------------------------------------------------------------------------
  *  AI Studio — Built-in Tool Definitions
- *  Describes the 11 tools available to the AI agent.
+ *  Describes the tools available to the AI agent.
  *--------------------------------------------------------------------------------------------*/
 
 import { BuiltInToolName, type AITool } from './aiTypes.js';
+
+/** Restrict a single turn's offer without mutating the shared tool catalog. */
+export function withoutCommandOutputFile(tool: AITool): AITool {
+	if (tool.name !== BuiltInToolName.RunCommand) { return tool; }
+	const properties = { ...tool.input_schema.properties };
+	delete properties.stdoutFile;
+	return { ...tool, input_schema: { ...tool.input_schema, properties } };
+}
 
 /**
  * Returns the complete set of built-in tools the agent can use.
@@ -22,7 +30,7 @@ export function getBuiltInTools(): AITool[] {
 			input_schema: {
 				type: 'object',
 				properties: {
-					path: { type: 'string', description: 'File path relative to the workspace root.' },
+					path: { type: 'string', description: 'Workspace-relative file path. An existing external file requires its exact absolute path and separate one-time user approval.' },
 					offset: { type: 'number', description: 'First line to read (1-based, optional).' },
 					limit: { type: 'number', description: 'Number of lines to read (optional).' },
 				},
@@ -35,7 +43,7 @@ export function getBuiltInTools(): AITool[] {
 			input_schema: {
 				type: 'object',
 				properties: {
-					path: { type: 'string', description: 'File path relative to the workspace root.' },
+					path: { type: 'string', description: 'Workspace-relative file path. An existing external file requires its exact absolute path and separate one-time user approval.' },
 					content: { type: 'string', description: 'Content to write.' },
 				},
 				required: ['path', 'content'],
@@ -47,12 +55,21 @@ export function getBuiltInTools(): AITool[] {
 			input_schema: {
 				type: 'object',
 				properties: {
-					path: { type: 'string', description: 'File path relative to the workspace root.' },
+					path: { type: 'string', description: 'Workspace-relative file path. An existing external file requires its exact absolute path and separate one-time user approval.' },
 					old_string: { type: 'string', description: 'Exact text to replace.' },
 					new_string: { type: 'string', description: 'Replacement text.' },
 					replace_all: { type: 'boolean', description: 'Replace every occurrence (default false).' },
 				},
 				required: ['path', 'old_string', 'new_string'],
+			},
+		},
+		{
+			name: BuiltInToolName.DeleteFile,
+			description: 'Remove one existing ordinary source file in the workspace. The host verifies the version and obtains any necessary approval for this exact path. Never use a shell as a fallback.',
+			input_schema: {
+				type: 'object',
+				properties: { path: { type: 'string', description: 'One exact file path relative to the workspace root. No patterns or directories.' } },
+				required: ['path'],
 			},
 		},
 		{
@@ -96,6 +113,8 @@ export function getBuiltInTools(): AITool[] {
 				type: 'object',
 				properties: {
 					command: { type: 'string', description: 'The shell command to run.' },
+					stdoutFile: { type: 'string', description: 'Optional path to one workspace text file. Requires write_file permission and user confirmation. The command starts in the selected project root with read-only workspace access. On success the host saves complete non-empty UTF-8 stdout (up to 1 MiB). Dirty editors require review and keep their line endings.' },
+					taskId: { type: 'string', description: 'If this command belongs to an existing task, pass its TaskCreate ID. If the sandbox is unavailable, report the command as not run, keep dependent tasks pending and continue independent work.' },
 					timeout: { type: 'number', description: 'Timeout in milliseconds (default 120000).' },
 				},
 				required: ['command'],

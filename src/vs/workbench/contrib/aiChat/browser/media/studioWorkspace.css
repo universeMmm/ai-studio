@@ -5,34 +5,21 @@
 
 /* AI Studio conversation workspace with a quiet, continuous composer surface. */
 .monaco-workbench .studio-chat-editor {
-	--studio-line: var(--vscode-panel-border, color-mix(in srgb, currentColor 16%, transparent));
-	--studio-accent: var(--vscode-textLink-foreground);
-	--studio-composer-surface: #f4f4f4;
-	--studio-composer-border: #e6e6e6;
-	--studio-composer-focus: #999999;
-	--studio-composer-text: #242424;
-	--studio-composer-muted: #727272;
-	--studio-composer-placeholder: #6f6f6f;
-	--studio-composer-control: #e9e9e9;
-	--studio-composer-hover: #e2e2e2;
-	--studio-composer-send: #202020;
-	--studio-composer-send-text: #ffffff;
+	--studio-line: var(--studio-hairline);
+	--studio-accent: var(--studio-tint);
+	--studio-composer-surface: color-mix(in srgb, var(--studio-ink) 2%, var(--studio-canvas));
+	--studio-composer-border: var(--vscode-contrastBorder, color-mix(in srgb, var(--studio-ink) 20%, var(--studio-canvas)));
+	--studio-composer-focus: var(--studio-keyboard-focus);
+	--studio-composer-text: var(--studio-ink);
+	--studio-composer-muted: var(--studio-secondary);
+	--studio-composer-placeholder: var(--studio-secondary);
+	--studio-composer-control: color-mix(in srgb, var(--studio-ink) 10%, var(--studio-canvas));
+	--studio-composer-hover: color-mix(in srgb, var(--studio-ink) 8%, var(--studio-canvas));
+	--studio-composer-send: var(--studio-primary);
+	--studio-composer-send-text: var(--studio-on-primary);
 	height: 100%;
 	overflow: hidden;
 	container-type: size;
-}
-.monaco-workbench.vs-dark .studio-chat-editor,
-.monaco-workbench.studio-dark .studio-chat-editor {
-	--studio-composer-surface: #303030;
-	--studio-composer-border: #3e3e3e;
-	--studio-composer-focus: #777777;
-	--studio-composer-text: #efefef;
-	--studio-composer-muted: #acacac;
-	--studio-composer-placeholder: #a0a0a0;
-	--studio-composer-control: #414141;
-	--studio-composer-hover: #3a3a3a;
-	--studio-composer-send: #f2f2f2;
-	--studio-composer-send-text: #202020;
 }
 .studio-chat-editor .studio-thread-header {
 	height: 40px;
@@ -49,7 +36,7 @@
 .studio-chat-editor .studio-composer-approval {
 	display: flex;
 	align-items: center;
-	gap: 9px;
+	gap: 8px;
 	min-width: 0;
 	color: var(--vscode-descriptionForeground);
 	font-family: inherit;
@@ -75,10 +62,10 @@
 .studio-chat-editor .studio-composer-approval {
 	flex-shrink: 0;
 	gap: 6px;
-	border-radius: 16px;
+	border-radius: var(--studio-row-radius);
 	padding: 6px;
 	min-height: 32px;
-	font-size: 13px;
+	font-size: var(--studio-body-size);
 	font-weight: 400;
 	color: var(--studio-composer-muted);
 	white-space: nowrap;
@@ -86,9 +73,9 @@
 .studio-chat-editor .studio-composer-approval:hover { background: var(--studio-composer-hover); color: var(--studio-composer-text); }
 .studio-chat-editor .studio-thread {
 	margin: auto;
-	width: min(900px, calc(100% - clamp(8px, 12cqw, 100px)));
+	width: min(760px, calc(100% - clamp(16px, 8cqw, 80px)));
 }
-.studio-chat-editor .studio-welcome[hidden] { display: none; }
+.studio-chat-editor :is(.studio-welcome, .studio-welcome-actions, .studio-setup)[hidden] { display: none; }
 .studio-chat-editor .chat-input-container .chat-attached-context-attachment.implicit.disabled { display: none; }
 .studio-chat-editor .chat-input-container > .chat-attachments-container > .chat-attached-context {
 	display: flex;
@@ -97,6 +84,87 @@
 	gap: 8px;
 	width: 100%;
 	min-width: 0;
+}
+.studio-chat-editor .chat-input-container .chat-attached-context:has(.studio-draft-sources) {
+	flex-wrap: nowrap;
+	align-items: center;
+	padding: 4px;
+	box-sizing: border-box;
+	overflow-x: auto;
+	scrollbar-width: thin;
+}
+.studio-chat-editor .studio-draft-sources {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex-shrink: 0;
+	border: 0;
+	border-radius: var(--studio-row-radius);
+	background: transparent;
+	color: var(--studio-secondary);
+	font: inherit;
+	font-size: var(--studio-caption-size);
+	line-height: 18px;
+	min-height: var(--studio-control-size);
+	cursor: pointer;
+}
+.studio-chat-editor .studio-draft-sources:hover { background: var(--studio-composer-hover); }
+.studio-chat-editor .studio-draft-sources:focus-visible { outline: 2px solid var(--studio-focus); outline-offset: -2px; }
+.studio-chat-editor .studio-draft-sources .codicon { font-size: 12px; }
+.studio-chat-editor .interactive-session .chat-attached-context .chat-attached-context-attachment.studio-session-chip {
+	align-items: center;
+	flex: 0 0 auto;
+	box-sizing: border-box;
+	height: var(--studio-control-size);
+	padding: 0 9px;
+	gap: 4px;
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--studio-row-radius);
+	color: var(--studio-ink);
+	background: var(--studio-composer-hover);
+	font-size: var(--studio-caption-size);
+	font-variant-numeric: tabular-nums;
+}
+.studio-chat-editor .chat-attached-context .studio-session-chip .codicon-comment { color: var(--studio-tint); }
+.studio-chat-editor .interactive-session .chat-attached-context .chat-attached-context-attachment.studio-session-chip:has(.codicon-close) { padding-inline-end: 0; }
+.studio-chat-editor .interactive-session .chat-attached-context .studio-session-chip .monaco-button.codicon-close {
+	order: 1;
+	margin: 0;
+	padding: 0;
+	width: 28px;
+	height: 28px;
+	justify-content: center;
+	border-radius: 6px;
+}
+.studio-chat-editor .chat-attached-context .studio-session-chip:focus-visible {
+	outline: 2px solid var(--studio-focus);
+	outline-offset: -2px;
+}
+.studio-chat-editor .chat-input-container .chat-attached-context:has(.studio-draft-sources) .studio-attachment-card:not([data-attachment-kind=image]) {
+	flex: 0 0 auto;
+	max-width: min(260px, 70%);
+	width: auto;
+	height: var(--studio-control-size);
+	border-radius: var(--studio-row-radius);
+}
+.studio-chat-editor .studio-attachment-card:not([data-attachment-kind=image]) .studio-attachment-preview { display: none; }
+.studio-chat-editor .studio-attachment-card:not([data-attachment-kind=image]) .studio-attachment-footer {
+	border: 0;
+	font-size: var(--studio-caption-size);
+	padding-right: 32px;
+}
+.studio-chat-editor .chat-input-container .chat-attached-context-attachment.studio-attachment-card:not([data-attachment-kind=image]) > .monaco-button.codicon-close {
+	top: 1px;
+	right: 1px;
+	width: 28px;
+	height: 28px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	box-shadow: none;
+}
+.studio-chat-editor .chat-input-container .chat-attached-context-attachment.studio-attachment-card:not([data-attachment-kind=image]) > .monaco-button.codicon-close:is(:hover, :focus-visible) {
+	background: var(--studio-composer-hover);
 }
 .studio-chat-editor .chat-input-container .chat-attached-context-attachment.studio-attachment-card {
 	position: relative;
@@ -209,35 +277,178 @@
 @media (prefers-reduced-motion: reduce) {
 	.studio-chat-editor .chat-input-container .chat-attached-context-attachment.studio-attachment-card { transition: none; }
 }
+.monaco-reduce-motion .studio-chat-editor .chat-input-container .chat-attached-context-attachment.studio-attachment-card {
+	transition: none;
+}
 .studio-chat-editor.studio-new-session .chat-welcome-view-container,
 .studio-chat-editor.studio-new-session .chat-getting-started-tip-container { display: none !important; }
 .studio-chat-editor.studio-new-session .interactive-session {
 	box-sizing: border-box;
 	justify-content: safe center;
 	overflow-y: auto;
-	padding-block: 24px clamp(40px, 14cqh, 130px);
+	padding-block: 24px clamp(32px, 12cqh, 120px);
 }
-.studio-chat-editor.studio-new-session .studio-thread { max-width: 840px; }
 .studio-chat-editor .studio-welcome {
 	flex: 0 0 auto;
 	display: flex;
 	flex-direction: column;
 	align-items: center;
-	gap: 8px;
-	margin: 0 12px 28px;
+	gap: 16px;
+	margin: 0 12px 24px;
 	text-align: center;
 }
+.studio-chat-editor .studio-welcome .studio-mark {
+	width: 56px;
+	height: 56px;
+}
 .studio-chat-editor .studio-welcome h1 {
-	color: var(--vscode-editor-foreground);
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	color: var(--studio-ink);
 	font-family: inherit;
-	font-size: clamp(24px, 3.5cqw, 28px);
-	font-weight: 500;
-	line-height: 1.4;
+	font-size: 24px;
+	font-weight: 600;
+	line-height: 32px;
 	letter-spacing: -.02em;
 	margin: 0;
 	text-wrap: balance;
 }
+.studio-chat-editor .studio-welcome-compact { display: none; }
+.studio-chat-editor .studio-welcome-actions {
+	display: flex;
+	flex: 0 0 auto;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	margin: 12px 0 0;
+}
+.studio-chat-editor :is(.studio-welcome-actions, .studio-example-dialog) button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	min-height: var(--studio-control-size);
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--studio-row-radius);
+	padding: 4px 12px;
+	font: inherit;
+	font-size: var(--studio-body-size);
+	line-height: 20px;
+	cursor: pointer;
+	background: transparent;
+	color: var(--studio-secondary);
+}
+.studio-chat-editor :is(.studio-welcome-actions, .studio-example-dialog) button:hover {
+	background: var(--studio-composer-hover);
+	color: var(--studio-ink);
+}
+.studio-chat-editor :is(.studio-welcome-actions, .studio-example-dialog) button:focus-visible {
+	outline: 2px solid var(--studio-focus);
+	outline-offset: 2px;
+}
+.studio-chat-editor .studio-welcome-actions .studio-setup {
+	color: var(--studio-on-primary);
+	background: var(--studio-primary);
+	font-weight: 500;
+	padding-inline: 16px;
+}
+.studio-chat-editor .studio-welcome-actions .studio-setup .codicon { color: inherit; }
+.studio-chat-editor .studio-welcome-actions .studio-setup:hover {
+	background: var(--studio-primary-hover);
+	color: var(--studio-on-primary);
+}
+.studio-chat-editor .studio-example > .codicon-chevron-right { font-size: 12px; }
+.studio-chat-editor .studio-example-dialog {
+	width: min(500px, 100vw - 48px);
+	max-height: calc(100vh - 80px);
+	box-sizing: border-box;
+	text-align: start;
+	border: 1px solid var(--studio-hairline);
+	border-radius: 16px;
+	background: var(--studio-canvas);
+	color: var(--studio-ink);
+	box-shadow: 0 12px 40px var(--vscode-widget-shadow);
+	padding: 16px 24px 24px;
+	font-size: var(--studio-body-size);
+	line-height: 20px;
+}
+.studio-chat-editor .studio-example-dialog::backdrop { background: var(--studio-panel); }
+@media (prefers-reduced-transparency: no-preference) {
+	.monaco-workbench:not(.hc-light, .hc-black, .monaco-reduce-transparency) .studio-chat-editor .studio-example-dialog::backdrop { background: rgb(0 0 0 / 28%); }
+}
+@media (max-height: 360px), (max-width: 420px) {
+	.studio-chat-editor .studio-example-dialog {
+		width: min(500px, 100vw - 24px);
+		max-height: calc(100vh - 24px);
+		padding: 8px 12px 12px;
+	}
+	.studio-chat-editor .studio-example-heading {
+		position: sticky;
+		top: -8px;
+		background: var(--studio-canvas);
+	}
+	.studio-chat-editor .studio-example-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+}
+.studio-chat-editor .studio-example-heading,
+.studio-chat-editor .studio-example-source {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: var(--studio-caption-size);
+	color: var(--studio-secondary);
+}
+.studio-chat-editor .studio-example-heading { justify-content: space-between; }
+.studio-chat-editor .studio-example-heading button { width: var(--studio-control-size); padding: 0; }
+.studio-chat-editor .studio-example-dialog h2 { margin: 12px 0; font-size: 20px; line-height: 28px; font-weight: 600; }
+.studio-chat-editor .studio-example-dialog p { margin: 12px 0 16px; }
+.studio-chat-editor .studio-example-dialog pre {
+	overflow-x: auto;
+	background: var(--studio-composer-surface);
+	border-radius: var(--studio-row-radius);
+	padding: 12px;
+	margin: 8px 0;
+	font-family: var(--monaco-monospace-font);
+}
+.studio-chat-editor .studio-example-dialog .studio-example-toggle { background: var(--studio-selected); color: var(--studio-selected-ink); }
+.studio-chat-editor .studio-example-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.studio-chat-editor .studio-example-dialog .studio-example-compare { color: var(--studio-tint); }
 .studio-chat-editor .interactive-input-part { padding-bottom: 24px; }
+
+.studio-chat-editor .studio-slash-notice {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 3px 6px;
+	margin: 0 8px 8px;
+	color: var(--vscode-foreground);
+	font-size: 12px;
+	line-height: 18px;
+	overflow-wrap: anywhere;
+}
+
+.studio-chat-editor .studio-slash-notice button {
+	max-width: 100%;
+	padding: 4px 7px;
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: 7px;
+	color: var(--vscode-textLink-foreground);
+	background: transparent;
+	font: inherit;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+}
+.studio-chat-editor .studio-slash-notice button:hover { background: var(--vscode-toolbar-hoverBackground); }
+.studio-chat-editor .studio-slash-notice button:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.studio-chat-editor .monaco-editor .suggest-widget { border-radius: 12px; }
+.studio-chat-editor .monaco-editor .suggest-widget .monaco-list .monaco-list-row {
+	box-sizing: border-box;
+	padding-inline: 8px;
+	border-radius: 7px;
+}
 .studio-chat-editor.studio-new-session .interactive-input-part { flex: 0 0 auto; padding-bottom: 4px; }
 .studio-chat-editor .interactive-session .chat-input-container {
 	/* Keep the editor and native toolbar on one continuous surface. These
@@ -250,26 +461,35 @@
 	--vscode-toolbar-hoverBackground: var(--studio-composer-control);
 	--vscode-button-background: var(--studio-composer-send);
 	--vscode-button-foreground: var(--studio-composer-send-text);
-	--vscode-button-hoverBackground: color-mix(in srgb, var(--studio-composer-send) 88%, var(--studio-composer-surface));
+	--vscode-button-hoverBackground: var(--studio-primary-hover);
 	--vscode-button-secondaryBackground: var(--studio-composer-control);
 	--vscode-button-secondaryForeground: var(--studio-composer-muted);
 	--vscode-focusBorder: var(--studio-composer-focus);
-	border-radius: 24px;
+	border-radius: 16px;
 	padding-top: 0;
-	padding-bottom: 10px;
+	padding-bottom: 12px;
 	border: 1px solid var(--studio-composer-border);
 	background: var(--studio-composer-surface);
-	box-shadow: none;
+	box-shadow: 0 2px 8px color-mix(in srgb, var(--studio-ink) 5%, transparent);
 }
 .studio-chat-editor .interactive-session .chat-input-container.focused {
-	border-color: var(--studio-composer-border);
+	border-color: var(--studio-composer-focus);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--studio-composer-focus) 15%, transparent);
+}
+.monaco-workbench:is(.hc-black, .hc-light, .monaco-reduce-transparency) .studio-chat-editor .chat-input-container {
 	box-shadow: none;
 }
+.monaco-workbench:is(.hc-black, .hc-light, .monaco-reduce-transparency) .studio-chat-editor .chat-input-container.focused {
+	outline: 2px solid var(--studio-composer-focus);
+	outline-offset: 1px;
+}
+/* Keep in sync with ChatInputPart.getLayoutData. */
+.studio-chat-editor .interactive-session .interactive-input-part:not(.compact) .chat-editor-container { padding-inline: 10px; }
 .studio-chat-editor .interactive-session .interactive-input-editor { margin-top: 0; }
 /* Monaco renders this placeholder on ::after with a literal color captured at
  * creation time. Resolve the current theme token here when switching themes. */
 .studio-chat-editor .chat-editor-container .monaco-editor [class*="ced-chat-session-detail"]::after {
-	color: var(--vscode-input-placeholderForeground);
+	color: var(--studio-composer-placeholder) !important;
 }
 .studio-chat-editor .interactive-session .chat-input-toolbars {
 	gap: 8px;
@@ -291,12 +511,21 @@
 }
 .studio-chat-editor .chat-input-toolbar .studio-composer-leading > .action-label {
 	box-sizing: border-box;
-	width: 32px;
-	height: 32px;
+	width: var(--studio-control-size);
+	height: var(--studio-control-size);
 	border-radius: 50%;
 	padding: 7px;
 }
 .studio-chat-editor .interactive-session .chat-input-toolbar .studio-composer-leading > .action-label.codicon-add { font-size: 19px; }
+.studio-chat-editor .interactive-session .chat-input-toolbar .action-item .action-label.codicon-toolbar-more {
+	box-sizing: border-box;
+	display: grid;
+	place-items: center;
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: var(--studio-row-radius);
+}
 .studio-chat-editor .interactive-session .chat-input-toolbar .monaco-action-bar .actions-container > .action-item:has(.studio-model-picker) {
 	margin-left: auto;
 	min-width: 0;
@@ -319,8 +548,8 @@
 	box-sizing: border-box;
 	display: grid;
 	place-items: center;
-	width: 32px;
-	height: 32px;
+	width: var(--studio-control-size);
+	height: var(--studio-control-size);
 	padding: 0;
 	border-radius: 50%;
 	line-height: 1;
@@ -345,7 +574,7 @@
 	outline-offset: 2px;
 }
 .studio-chat-editor .interactive-item-container { padding: 16px 18px 20px; }
-.studio-chat-editor .interactive-response .rendered-markdown { font-size: 15px; line-height: 1.75; }
+.studio-chat-editor .interactive-response .rendered-markdown { font-size: 15px; line-height: 24px; }
 .studio-basic .studio-chat-editor .interactive-item-container:is(.interactive-request, .interactive-response[data-agent-id="ai-studio.chat"]) > .header .avatar-container,
 .studio-basic .studio-chat-editor .interactive-item-container:is(.interactive-request, .interactive-response[data-agent-id="ai-studio.chat"]) > .header .username { display: none; }
 .studio-basic .studio-chat-editor .interactive-item-container:is(.interactive-request, .interactive-response[data-agent-id="ai-studio.chat"]) > .header { min-height: 0; margin-bottom: 4px; }
@@ -371,16 +600,50 @@
 	.studio-chat-editor .studio-composer-approval { padding: 7px; }
 }
 @container (max-width: 380px) {
-	.studio-chat-editor .studio-thread-header { height: 40px; }
+	.studio-chat-editor .studio-thread-header { display: none; }
+	.studio-chat-editor .studio-welcome h1 { font-size: 19px; line-height: 26px; }
+	.studio-chat-editor .studio-welcome { margin-inline: 4px; }
 	.studio-chat-editor .interactive-session .chat-input-toolbars { gap: 4px; padding-inline: 0; }
-	.studio-chat-editor .studio-welcome h1 { font-size: 24px; }
 }
 @container (max-height: 440px) {
+	.studio-chat-editor .studio-welcome .studio-mark { width: 40px; height: 40px; }
 	.studio-chat-editor.studio-new-session .interactive-session { padding-block: 16px; }
-	.studio-chat-editor .studio-welcome { gap: 8px; margin-bottom: 18px; }
-	.studio-chat-editor .studio-welcome h1 { font-size: 24px; }
+	.studio-chat-editor .studio-welcome { gap: 8px; margin-bottom: 16px; }
 }
 @container (max-height: 300px) {
+	.studio-chat-editor .studio-welcome .studio-mark { display: none; }
 	.studio-chat-editor.studio-new-session .interactive-session { justify-content: flex-start; }
 	.studio-chat-editor .studio-welcome { margin-bottom: 12px; }
+}
+@container (max-width: 340px) {
+	.studio-chat-editor .studio-welcome-actions button { gap: 5px; padding-inline: 8px; }
+	.studio-chat-editor .studio-example > .codicon-chevron-right { display: none; }
+	.studio-chat-editor .chat-input-picker-item .action-label.studio-model-picker .model-picker-name { padding-inline: 2px; gap: 3px; }
+	.studio-chat-editor .studio-model-picker .model-picker-name > .codicon-zap { display: none; }
+}
+@container (max-width: 300px) {
+	/* Leave room to distinguish model names without reducing button sizes. */
+	.studio-chat-editor .studio-thread { width: calc(100% - 12px); }
+}
+@container (max-height: 260px) {
+	.studio-chat-editor.studio-new-session .interactive-session { padding-block: 6px; justify-content: safe center; }
+	.studio-chat-editor .studio-welcome { margin-bottom: 4px; }
+	.studio-chat-editor .studio-welcome h1 { font-size: 18px; line-height: 24px; }
+	.studio-chat-editor .studio-welcome-actions { margin-top: 4px; }
+}
+@container (max-height: 220px) {
+	.studio-chat-editor .studio-welcome h1 {
+		display: block;
+		max-width: 100%;
+		font-size: 15px;
+		line-height: 20px;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+	.studio-chat-editor .studio-welcome-prompt { display: none; }
+	.studio-chat-editor .studio-welcome-compact { display: inline; }
+	.studio-chat-editor .studio-welcome { margin-bottom: 9px; }
+	.studio-chat-editor.studio-new-session .interactive-session .chat-input-container { padding-bottom: 6px; }
+	.studio-chat-editor.studio-new-session .interactive-input-part { padding-block: 0; gap: 2px; }
+	.studio-chat-editor.studio-new-session .interactive-session { padding-block: 4px; }
 }

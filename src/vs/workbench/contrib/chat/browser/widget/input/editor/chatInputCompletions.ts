@@ -29,6 +29,7 @@ import { IOutlineModelService } from '../../../../../../../editor/contrib/docume
 import { localize } from '../../../../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry } from '../../../../../../../platform/commands/common/commands.js';
+import { readSlashSelection } from '../../../../../../../platform/ai/common/slashSelection.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { FileKind, IFileService } from '../../../../../../../platform/files/common/files.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../../../platform/instantiation/common/instantiation.js';
@@ -64,6 +65,7 @@ import { IChatService } from '../../../../common/chatService/chatService.js';
 import { getChatSessionType } from '../../../../common/model/chatUri.js';
 import { computeCompletionRanges, escapeForCharClass, IChatCompletionRangeResult, isEmptyUpToCompletionWord } from './chatInputCompletionUtils.js';
 import { getAgentSessionProviderIcon, AgentSessionProviders } from '../../../agentSessions/agentSessions.js';
+import { isStudioComposer, rememberStudioSlash, studioSlashSuggestions } from '../../studioSlashCommands.js';
 
 /**
  * Regex matching a slash command word (e.g. `/foo`). Uses `\p{L}` for Unicode
@@ -89,6 +91,7 @@ function isAgentHostBackedWidget(widget: IChatWidget): boolean {
 
 class SlashCommandCompletions extends Disposable {
 	constructor(
+		@IInstantiationService instantiationService: IInstantiationService,
 		@ILanguageFeaturesService private readonly languageFeaturesService: ILanguageFeaturesService,
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
 		@IChatSlashCommandService private readonly chatSlashCommandService: IChatSlashCommandService,
@@ -98,6 +101,32 @@ class SlashCommandCompletions extends Disposable {
 		@IMcpService mcpService: IMcpService,
 	) {
 		super();
+
+		const select = 'aiStudio.selectSlashCommand';
+		this._register(CommandsRegistry.registerCommand(select, (_accessor, uri, value) => {
+			const widget = URI.isUri(uri) && this.chatWidgetService.getWidgetByInputUri(uri);
+			const selection = readSlashSelection(value);
+			if (widget && selection && isStudioComposer(widget)) { rememberStudioSlash(widget, selection); }
+		}));
+		this._register(this.languageFeaturesService.completionProvider.register({ scheme: Schemas.vscodeChatInput, hasAccessToAllModels: true }, {
+			_debugDisplayName: 'studioSlashCommands',
+			triggerCharacters: [chatSubcommandLeader],
+			provideCompletionItems: async (model, position, _context, token) => {
+				const widget = this.chatWidgetService.getWidgetByInputUri(model.uri);
+				if (!widget || !isStudioComposer(widget) || isAgentHostBackedWidget(widget)) { return; }
+				const range = computeCompletionRanges(model, position, SlashCommandWord);
+				if (!range || !isEmptyUpToCompletionWord(model, range) || widget.parsedInput.parts.some(part => part instanceof ChatRequestAgentPart)) { return; }
+				const entries = await instantiationService.invokeFunction(studioSlashSuggestions, widget, token).catch(() => []);
+				if (token.isCancellationRequested) { return; }
+				return {
+					suggestions: entries.map(({ label, description, selection }): CompletionItem => ({
+						label: { label, description }, insertText: label + ' ', range, kind: CompletionItemKind.Text,
+						sortText: '0' + label, documentation: description,
+						command: { id: select, title: label, arguments: [model.uri, selection] },
+					})),
+				};
+			},
+		}));
 
 		this._register(this.languageFeaturesService.completionProvider.register({ scheme: Schemas.vscodeChatInput, hasAccessToAllModels: true }, {
 			_debugDisplayName: 'globalSlashCommands',
@@ -158,7 +187,7 @@ class SlashCommandCompletions extends Disposable {
 						.map((c, i): CompletionItem => {
 							const withSlash = `/${c.command}`;
 							return {
-								label: { label: withSlash, description: c.detail },
+								label: { label: withSlash, description: isStudioComposer(widget) ? '内置　' + c.detail : c.detail },
 								insertText: c.executeImmediately ? '' : `${withSlash} `,
 								documentation: c.detail,
 								range,
@@ -262,6 +291,8 @@ class SlashCommandCompletions extends Disposable {
 
 				const userInvocableCommands = promptCommands
 					.filter(c => c.userInvocable)
+					.filter(c => !isStudioComposer(widget) || !this.chatSlashCommandService.hasCommand(c.name, currentSessionType)
+						&& !promptCommands.some(other => c !== other && other.name === c.name && matchesSessionType(other.sessionTypes, currentSessionType)))
 					.filter(c => matchesSessionType(c.sessionTypes, currentSessionType));
 				if (userInvocableCommands.length === 0) {
 					return null;
@@ -270,7 +301,8 @@ class SlashCommandCompletions extends Disposable {
 				return {
 					suggestions: userInvocableCommands.map((c, i): CompletionItem => {
 						const label = `/${c.name}`;
-						const description = c.description;
+						const description = isStudioComposer(widget)
+							? [c.extension || c.pluginUri ? '插件' : '提示文件', c.description].filter(Boolean).join('　') : c.description;
 						return {
 							label: { label, description },
 							insertText: `${label} `,

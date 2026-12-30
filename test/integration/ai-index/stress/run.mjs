@@ -16,7 +16,7 @@ process.env.INDEX_STRESS_RUN_ID = randomUUID();
 const report = { schema: 2, generatedAt: new Date().toISOString(), environment: environment(), cases: [], implementation: {}, pass: false };
 const save = () => fs.writeFile(path.join(directory, 'report.json'), JSON.stringify(report, null, 2));
 await save();
-for (const file of ['common/indexStore.ts', 'common/indexCancellation.ts', 'common/indexLimits.ts', 'browser/indexBuilder.ts', 'browser/indexStorage.ts', 'browser/aiIndexService.ts', 'browser/indexOptions.ts', 'browser/indexRipgrep.ts', 'node/indexStore.ts', 'node/commandRunner.ts']) {
+for (const file of ['common/indexStore.ts', 'common/indexWorkerScan.ts', 'common/indexWorkerProtocol.ts', 'browser/indexWorkerMain.ts', 'common/indexCancellation.ts', 'common/indexLimits.ts', 'common/syntaxChunks.ts', 'browser/indexSyntax.ts', 'common/indexEmbedding.ts', 'browser/indexPartitions.ts', 'browser/indexBuilder.ts', 'browser/indexStorage.ts', 'browser/aiIndexService.ts', 'browser/indexOptions.ts', 'browser/indexRipgrep.ts', 'browser/indexSiblings.ts', 'browser/indexUriSource.ts', 'node/indexStore.ts', 'node/commandRunner.ts']) {
 	report.implementation[file] = createHash('sha256').update(await fs.readFile(path.join('src/vs/platform/ai', file))).digest('hex');
 }
 const cases = [

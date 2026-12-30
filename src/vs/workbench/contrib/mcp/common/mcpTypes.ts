@@ -296,6 +296,10 @@ export class McpStartServerInteraction {
 }
 
 export interface IMcpServerStartOpts {
+	/** Cancels a Studio start inside the per-server queue. Never forwarded to a provider. */
+	readonly studioStartToken?: CancellationToken;
+	/** Local gate after native resolution and before launching a transport. Never forwarded to an extension. */
+	readonly studioCanStart?: (connection: IMcpServerConnection, created: boolean) => boolean;
 	/**
 	 * Automatically trust if changed. This should ONLY be set for afforances that
 	 * ensure the user sees the config before it gets started (e.g. code lenses)
@@ -453,6 +457,8 @@ export interface IMcpPromptMessage extends MCP.PromptMessage { }
 export interface IMcpToolCallContext {
 	chatSessionResource: URI | undefined;
 	chatRequestId?: string;
+	/** Local, single-use check immediately before the Studio tools/call request. Never send in _meta. */
+	readonly studioDispatch?: () => void;
 	/**
 	 * Optional W3C trace context `traceparent` value to forward to the MCP server
 	 * via `_meta.traceparent` on the JSON-RPC `tools/call` request (MCP SEP-414).

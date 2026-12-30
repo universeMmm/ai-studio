@@ -168,6 +168,40 @@ suite('ChatSessionStore', () => {
 		assert.strictEqual((session.value as ISerializableChatData3).sessionId, 'session-1');
 	});
 
+	test('shutdown joins the final session and metadata writes from a later shutdown listener', async () => {
+		const store = createChatSessionStore();
+		const lifecycle = instantiationService.get(ILifecycleService) as TestLifecycleService;
+		const local = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('final'), { customTitle: 'Final reply' }));
+		const external = testDisposables.add(new MockChatModel(URI.parse('external-chat:/session')));
+		external.sessionId = 'external';
+		external.customTitle = 'Final metadata';
+		const externalSessions = [external as unknown as ChatModel];
+
+		// Storage can fire onWillSaveState after the store receives onWillShutdown.
+		testDisposables.add(lifecycle.onWillShutdown(() => {
+			store.updateAndFlushIndexSync([local], []);
+			void store.storeSessions([local]);
+			void store.storeSessionsMetadataOnly(externalSessions);
+		}));
+		lifecycle.fireShutdown();
+		assert.ok(lifecycle.shutdownJoiners.length > 0);
+		await Promise.all(lifecycle.shutdownJoiners);
+
+		// A fresh store cannot accidentally wait for outstanding writes on the original queue.
+		const reopened = createChatSessionStore();
+		assert.strictEqual(reopened.getMetadataForSessionSync(external.sessionResource)?.title, 'Final metadata');
+		const saved = await reopened.readSession(local.sessionId);
+		assert.ok(saved);
+		assert.strictEqual((saved.value as ISerializableChatData3).customTitle, 'Final reply');
+
+		const late = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('late')));
+		external.customTitle = 'Too late';
+		await store.storeSessions([late]);
+		await store.storeSessionsMetadataOnly(externalSessions);
+		assert.strictEqual(await store.readSession(late.sessionId), undefined);
+		assert.strictEqual(store.getMetadataForSessionSync(external.sessionResource)?.title, 'Final metadata');
+	});
+
 	test('deleteSession removes session from index', async () => {
 		const store = createChatSessionStore();
 		const model = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('session-1')));

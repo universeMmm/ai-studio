@@ -13,9 +13,27 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { localize } from '../../../../../nls.js';
+import { formatStudioPdfRange, isStudioPdfRange } from '../../../../../platform/ai/common/studioPdf.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INativeHostService } from '../../../../../platform/native/common/native.js';
-import { IChatRequestVariableEntry } from '../../common/attachments/chatVariableEntries.js';
+import type { IChatRequestFileEntry, IChatRequestVariableEntry } from '../../common/attachments/chatVariableEntries.js';
+import { pdfSelectionTarget } from '../../common/attachments/studioFileSelection.js';
+
+// The attachment renderer also runs in history, compact chat and auxiliary
+// windows. Only the owning draft can offer a picker for its own cards.
+const pdfPickers = new WeakMap<HTMLElement, (entry: IChatRequestFileEntry) => void>();
+// A preview describes this draft only. A later send rechecks the file and
+// budgets. Neither the warning nor extracted text belongs in the attachment.
+const pdfWarnings = new WeakMap<IChatRequestFileEntry, { label: string; detail: string }>();
+
+export function rememberPdfPreviewWarning(entry: IChatRequestFileEntry, label: string, detail: string): void {
+	pdfWarnings.set(entry, { label, detail });
+}
+
+export function bindStudioPdfPicker(container: HTMLElement, pick: (entry: IChatRequestFileEntry) => void): IDisposable {
+	pdfPickers.set(container, pick);
+	return toDisposable(() => pdfPickers.delete(container));
+}
 
 /** Adds a visual preview without changing the attachment's open, delete or request behavior. */
 export function renderStudioAttachmentCard(element: HTMLElement, attachment: IChatRequestVariableEntry, resource: URI | undefined, imageData?: Uint8Array, instantiationService?: IInstantiationService): IDisposable {
@@ -48,6 +66,35 @@ export function renderStudioAttachmentCard(element: HTMLElement, attachment: ICh
 	dom.append(fallback, dom.$('span.studio-attachment-format', {}, attachment.kind === 'directory' ? localize('studio.attachment.folder', '文件夹') : extension || localize('studio.attachment.file', '文件')));
 	element.append(preview, footer);
 	footer.title = attachment.name;
+
+	const picker = element.parentElement && pdfPickers.get(element.parentElement);
+	const pdf = picker && pdfSelectionTarget(attachment);
+	if (picker && pdf) {
+		const selected = isStudioPdfRange(pdf.pdfRange);
+		const warning = selected && pdfWarnings.get(pdf);
+		const label = selected ? formatStudioPdfRange(pdf.pdfRange) + (warning ? ' · ' + warning.label : '') : localize('studio.pdf.path', '仅路径 · 选择页码');
+		const action = selected ? localize('studio.pdf.adjust', '调整页码') : localize('studio.pdf.choose', '选择页码');
+		element.role = 'group';
+		element.ariaLabel = localize('studio.pdf.file', '打开 {0}，{1}', element.ariaLabel, label);
+		const button = dom.append(footer, dom.$<HTMLButtonElement>('button.studio-pdf-range', {
+			type: 'button', title: warning ? warning.detail : action, 'aria-haspopup': 'dialog',
+			'aria-label': localize('studio.pdf.card', '{0}，{1}', pdf.name, selected ? label + ' · ' + action : label),
+		}, label));
+		button.classList.toggle('selected', selected);
+		button.classList.toggle('partial', !!warning);
+		// Enter/Space activate the range button, not the file underneath.
+		store.add(dom.addDisposableListener(button, 'keydown', e => {
+			if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); }
+		}));
+		store.add(dom.addDisposableListener(button, 'dblclick', e => e.stopPropagation()));
+		store.add(dom.addDisposableListener(button, 'click', e => {
+			e.stopPropagation();
+			picker(pdf);
+		}));
+		// Draft file cards are compact. No need to render an unselected page
+		// through the platform thumbnail service.
+		return store;
+	}
 
 	const showImage = (src: string, source: 'image' | 'system') => {
 		if (store.isDisposed || !element.isConnected) { return; }

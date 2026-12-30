@@ -16,6 +16,7 @@ export const workerExtensionHost = createModuleDescription('vs/workbench/api/wor
 export const workerNotebook = createModuleDescription('vs/workbench/contrib/notebook/common/services/notebookWebWorkerMain');
 export const workerLanguageDetection = createModuleDescription('vs/workbench/services/languageDetection/browser/languageDetectionWebWorkerMain');
 export const workerLocalFileSearch = createModuleDescription('vs/workbench/services/search/worker/localFileSearchMain');
+export const workerAIIndex = createModuleDescription('vs/platform/ai/browser/indexWorkerMain');
 export const workerProfileAnalysis = createModuleDescription('vs/platform/profiling/electron-browser/profileAnalysisWorkerMain');
 export const workerOutputLinks = createModuleDescription('vs/workbench/contrib/output/common/outputLinkComputerMain');
 export const workerBackgroundTokenization = createModuleDescription('vs/workbench/services/textMate/browser/backgroundTokenization/worker/textMateTokenizationWorker.workerMain');
@@ -68,6 +69,7 @@ const buildfile = {
 	workerNotebook,
 	workerLanguageDetection,
 	workerLocalFileSearch,
+	workerAIIndex,
 	workerProfileAnalysis,
 	workerOutputLinks,
 	workerBackgroundTokenization,

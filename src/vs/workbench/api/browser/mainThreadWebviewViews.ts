@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../base/common/cancellation.js';
-import { onUnexpectedError } from '../../../base/common/errors.js';
 import { Disposable, DisposableMap, DisposableStore } from '../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { MainThreadWebviews, reviveWebviewExtension } from './mainThreadWebviews.js';
@@ -92,9 +91,9 @@ export class MainThreadWebviewsViews extends Disposable implements extHostProtoc
 				}));
 
 				subscriptions.add(webviewView.onDispose(() => {
+					subscriptions.dispose();
 					this._proxy.$disposeWebviewView(handle);
 					this._webviewViews.deleteAndDispose(handle);
-					subscriptions.dispose();
 				}));
 
 				type CreateWebviewViewTelemetry = {
@@ -112,12 +111,9 @@ export class MainThreadWebviewsViews extends Disposable implements extHostProtoc
 					id: viewType,
 				});
 
-				try {
-					await this._proxy.$resolveWebviewView(handle, viewType, webviewView.title, state, cancellation);
-				} catch (error) {
-					onUnexpectedError(error);
-					webviewView.webview.setHtml(this.mainThreadWebviews.getWebviewResolvedFailedContent(viewType));
-				}
+				// Let the pane dispose this attempt and offer a local retry. An
+				// error document in the extension's iframe cannot safely do that.
+				await this._proxy.$resolveWebviewView(handle, viewType, webviewView.title, state, cancellation);
 			}
 		});
 

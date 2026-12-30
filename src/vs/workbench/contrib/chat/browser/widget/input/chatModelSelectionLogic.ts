@@ -52,6 +52,9 @@ export function isModelSupportedForMode(
 	currentModeKind: ChatModeKind,
 ): boolean {
 	if (currentModeKind === ChatModeKind.Agent) {
+		// Studio uses one composer for chat and tools. The request path filters
+		// the catalog for a chat-only provider.
+		if (model.metadata.vendor === 'ai-studio' && model.metadata.studioExtension) { return true; }
 		return ILanguageModelChatMetadata.suitableForAgentMode(model.metadata);
 	}
 	return true;

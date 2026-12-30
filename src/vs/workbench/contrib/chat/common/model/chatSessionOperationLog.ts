@@ -160,7 +160,10 @@ const requestSchema = Adapt.object<IChatRequestModel, ISerializableChatRequestDa
 	systemInitiatedLabel: Adapt.v(m => m.systemInitiatedLabel),
 	terminalExecutionId: Adapt.v(m => m.terminalExecutionId),
 }, {
-	sealed: (o) => o.modelState?.value === ResponseModelState.Cancelled || o.modelState?.value === ResponseModelState.Failed || o.modelState?.value === ResponseModelState.Complete,
+	// A completed foreground request can acquire, replace or lose its local
+	// summary as background commits arrive. Check both snapshots via sealed().
+	sealed: o => (o.modelState?.value === ResponseModelState.Cancelled || o.modelState?.value === ResponseModelState.Failed || o.modelState?.value === ResponseModelState.Complete)
+		&& !o.response?.some(part => hasKey(part, { kind: true }) && part.kind === 'multiDiffData' && part.multiDiffData.studioTurnSummary),
 });
 
 const inputStateSchema = Adapt.object<ISerializableChatModelInputState, ISerializableChatModelInputState>({

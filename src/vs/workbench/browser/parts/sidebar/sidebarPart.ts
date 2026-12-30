@@ -34,7 +34,7 @@ import { localize2 } from '../../../../nls.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { VisibleViewContainersTracker } from '../visibleViewContainersTracker.js';
 import { Extensions } from '../../panecomposite.js';
-import { isStudioAdvancedMode, STUDIO_ADVANCED_MODE_CONFIG } from '../../../common/studioMode.js';
+import { isStudioAdvancedMode, STUDIO_ADVANCED_MODE_CONFIG, STUDIO_SINGLE_PANE_WIDTH } from '../../../common/studioMode.js';
 
 export class SidebarPart extends AbstractPaneCompositePart {
 
@@ -42,7 +42,14 @@ export class SidebarPart extends AbstractPaneCompositePart {
 
 	//#region IView
 
-	readonly minimumWidth: number = 170;
+	get minimumWidth(): number {
+		const width = this.layoutService.mainContainerDimension.width;
+		if (width > 0 && width < STUDIO_SINGLE_PANE_WIDTH && !isStudioAdvancedMode(this.configurationService)
+			&& !this.layoutService.isVisible(Parts.AUXILIARYBAR_PART)) {
+			return width;
+		}
+		return 170;
+	}
 	readonly maximumWidth: number = Number.POSITIVE_INFINITY;
 	readonly minimumHeight: number = 0;
 	readonly maximumHeight: number = Number.POSITIVE_INFINITY;

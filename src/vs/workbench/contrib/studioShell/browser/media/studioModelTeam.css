@@ -1,0 +1,105 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.studio-team-panel,
+.studio-team-status {
+	margin: 12px 0 0 32px;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+.studio-team-status:empty { display: none; }
+.studio-team-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.studio-team-head,
+.studio-team-row {
+	display: grid;
+	grid-template-columns: minmax(0, 27%) minmax(0, 1fr) var(--studio-control-size);
+	align-items: center;
+	gap: 8px;
+}
+.studio-team-head,
+.studio-team-disclosure {
+	font-size: var(--studio-caption-size);
+	color: var(--studio-secondary);
+	line-height: 18px;
+}
+.studio-team-picker { position: relative; min-width: 0; }
+.studio-team-picker .codicon {
+	position: absolute;
+	inset-inline-end: 8px;
+	top: 50%;
+	transform: translateY(-50%);
+	pointer-events: none;
+	color: var(--studio-secondary);
+}
+.studio-team-row :is(input, select) {
+	display: block;
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+	min-height: var(--studio-control-size);
+	border: 1px solid var(--studio-hairline);
+	border-radius: var(--studio-row-radius);
+	background: var(--studio-canvas);
+	color: inherit;
+	font: inherit;
+	padding: 5px 9px;
+}
+.studio-team-row select {
+	appearance: none;
+	cursor: pointer;
+	padding-inline-end: 30px;
+	text-overflow: ellipsis;
+}
+.studio-team-row select:disabled { cursor: default; color: var(--studio-secondary); }
+.monaco-workbench:is(.vs-dark, .hc-black) .studio-team-model { color-scheme: dark; }
+.studio-team-row option { color: var(--studio-ink); background: var(--studio-canvas); }
+.studio-team-row select[aria-invalid=true] { border-color: var(--vscode-inputValidation-errorBorder); }
+.studio-team-row :is(input, select):focus-visible {
+	outline: 2px solid var(--studio-focus);
+	outline-offset: 1px;
+}
+.studio-team-actions,
+.studio-team-panel button {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.studio-team-actions { margin-top: 10px; flex-wrap: wrap; gap: 6px; }
+.studio-team-panel button:where(:not(.studio-team-save)) {
+	background: transparent;
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--studio-row-radius);
+	color: var(--studio-tint);
+	cursor: pointer;
+	font: inherit;
+	justify-content: center;
+	min-height: var(--studio-control-size);
+	padding: 4px 6px;
+}
+.studio-team-row .studio-team-remove { color: var(--studio-secondary); }
+.studio-team-panel button:not(.studio-team-save):not(:disabled):hover { background: var(--vscode-toolbar-hoverBackground); }
+.studio-team-panel button:disabled { cursor: default; opacity: .6; }
+.studio-team-actions .studio-team-save {
+	margin-inline-start: auto;
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+.studio-team-actions .studio-team-save:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
+.studio-team-disclosure { margin: 10px 0 0; }
+
+@container (max-width: 764px) {
+	.studio-team-panel, .studio-team-status { margin-inline-start: 28px; }
+}
+@container (max-width: 540px) {
+	.studio-team-panel, .studio-team-status { margin-inline-start: 0; }
+	.studio-team-head, .studio-team-row { gap: 6px; }
+}
+@container (max-width: 310px) {
+	.studio-team-head { display: none; }
+	.studio-team-row { grid-template-columns: minmax(0, 1fr) var(--studio-control-size); }
+	.studio-team-picker { grid-column: 1; }
+	.studio-team-remove { grid-area: 1 / 2 / 3 / 3; }
+	.studio-team-row + .studio-team-row { padding-top: 8px; border-top: 1px solid var(--studio-hairline); }
+}

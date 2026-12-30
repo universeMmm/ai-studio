@@ -56,6 +56,7 @@ export interface IDialogOptions {
 	readonly buttonOptions?: Array<undefined | { sublabel?: string; styleButton?: (button: IButton) => void }>;
 	readonly primaryButtonDropdown?: IButtonWithDropdownOptions;
 	readonly disableCloseAction?: boolean;
+	readonly disableCommandD?: boolean;
 	readonly disableCloseButton?: boolean;
 	readonly disableDefaultAction?: boolean;
 	readonly onVisibilityChange?: (window: Window, visible: boolean) => void;
@@ -359,6 +360,8 @@ export class Dialog extends Disposable {
 				// Cmd+D (trigger the "no"/"do not save"-button) (macOS only)
 				if (isMacintosh && evt.equals(KeyMod.CtrlCmd | KeyCode.KeyD)) {
 					EventHelper.stop(e);
+					// Permission dialogs can put a positive action in the second slot.
+					if (this.options.disableCommandD) { return; }
 
 					const noButton = buttonMap.find(button => button.index === 1 && button.index !== this.options.cancelId);
 					if (noButton) {

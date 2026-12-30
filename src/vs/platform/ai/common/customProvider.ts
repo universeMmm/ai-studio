@@ -10,29 +10,55 @@
 
 import { decodeToolArguments, ModelTurnError } from './toolRuntime.js';
 import { providerEvents } from './providerEvents.js';
+import { AIKeylessEndpoint, getModelRequestKey } from './aiSecurityConfiguration.js';
+import { attemptCharge, describeUnexpectedModelStop, modelEndpoint, parseModelEvent, postModelRequest, UnsupportedStreamOptionsError } from './modelTransport.js';
+import { ModelRequestTrace } from './modelRequestTrace.js';
+import { localize } from '../../../nls.js';
 import { applyOpenAIReasoning, isDeepSeekReasoningModel } from './aiReasoning.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { ILogService } from '../../../platform/log/common/log.js';
 import type { IAIProvider } from './aiProvider.js';
+import type { IndexEmbeddingRoute } from './indexEmbedding.js';
 import type {
 	AIMessage, AIMessageContent, StopReason, AITool, AIRequestOptions, AIStreamCallbacks,
 	AICompletionOptions, AICompletionCallbacks, FileContext, AIModel,
 } from './aiTypes.js';
 import { withSystemPrompt, COMPLETION_SYSTEM_PROMPT } from './systemPrompt.js';
 
+// Trailing usage is allowed. A second choice or a later stop must never
+// turn e.g. a token limit into a successfully completed text replacement.
+function isComparisonChunk(choices: unknown, finished: boolean): boolean {
+	if (choices === undefined) { return true; }
+	if (!Array.isArray(choices)) { return false; }
+	if (!choices.length) { return true; }
+	const choice = choices[0];
+	if (finished || choices.length !== 1 || !choice || typeof choice !== 'object' || Array.isArray(choice)) { return false; }
+	const { index = 0, delta } = choice;
+	if (index !== 0 || delta?.refusal || delta?.function_call) { return false; }
+	return delta?.content === undefined || delta.content === null || typeof delta.content === 'string';
+}
+
 export class CustomProvider extends Disposable implements IAIProvider {
 	declare readonly _serviceBrand: undefined;
 	readonly id = 'openai';
 	readonly label = 'OpenAI';
+	private readonly apiKey: string;
 
 	constructor(
 		private readonly apiBase: string,
-		private readonly apiKey: string,
+		credential: string | AIKeylessEndpoint,
 		private readonly modelId: string,
 		@ILogService private readonly logService: ILogService,
-	) { super(); }
+	) {
+		super();
+		this.apiKey = getModelRequestKey(this.id, apiBase, credential);
+	}
 
 	// ── Streaming Chat ───────────────────────────────────────
+
+	matchesChatTarget(model: string, base: string): boolean {
+		return this.modelId === model && this.apiBase === base;
+	}
 
 	streamChat(messages: AIMessage[], tools: AITool[], options: AIRequestOptions, callbacks: AIStreamCallbacks): AbortController {
 		const ctl = new AbortController();
@@ -41,13 +67,19 @@ export class CustomProvider extends Disposable implements IAIProvider {
 	}
 
 	private async _streamChat(messages: AIMessage[], tools: AITool[], options: AIRequestOptions, callbacks: AIStreamCallbacks, signal: AbortSignal): Promise<void> {
+		const comparison = options.singleTextComparison;
+		const trace = options.onRequestTrace && new ModelRequestTrace(this.id, options.onRequestTrace, undefined,
+			comparison && isDeepSeekReasoningModel(this.modelId, this.apiBase));
 		try {
+			if (!!comparison !== !!trace?.isTextPair || comparison && options.model !== this.modelId) { throw new Error('Comparison request changed.'); }
 			const body: Record<string, unknown> = {
 				model: this.modelId,
 				max_tokens: options.maxTokens || 16000,
 				temperature: options.temperature ?? 0,
-				messages: this._convertMessages(withSystemPrompt(messages)),
-				stream_options: { include_usage: true },
+				messages: this._convertMessages(options.connectionTest ? messages : withSystemPrompt(messages)),
+				// A user-triggered probe sends exactly one minimal request, including
+				// to servers that reject the optional usage extension.
+				...(options.connectionTest ? {} : { stream_options: { include_usage: true } }),
 				stream: true,
 			};
 			applyOpenAIReasoning(body, this.modelId, this.apiBase, options.reasoningEffort);
@@ -55,23 +87,28 @@ export class CustomProvider extends Disposable implements IAIProvider {
 
 			let res: Response;
 			try {
-				res = await this._fetch('/chat/completions', body, signal);
+				res = await this._fetch('/chat/completions', body, signal, trace);
 			} catch (err) {
 				// Some compatible endpoints explicitly reject this optional OpenAI field.
-				if (!(err instanceof Error && /^API (400|422):/i.test(err.message) && /stream_options|include_usage/i.test(err.message))) {
-					throw err;
-				}
+				if (comparison || !(err instanceof UnsupportedStreamOptionsError)) { throw err; }
 				delete body.stream_options;
-				res = await this._fetch('/chat/completions', body, signal);
+				trace?.retry();
+				res = await this._fetch('/chat/completions', body, signal, trace);
 			}
 			const calls = new Map<number, { id: string; name: string; args: string }>();
 			let reason: StopReason = 'end_turn';
 			let finished = false;
 			for await (const data of providerEvents(res)) {
 				if (data.trim() === '[DONE]') { finished = true; break; }
-				const event = JSON.parse(data);
-				if (event.error) { throw new Error(event.error.message || 'Model stream error'); }
-				if (event.usage) { callbacks.onUsage?.({ inputTokens: event.usage.prompt_tokens ?? 0, outputTokens: event.usage.completion_tokens ?? 0 }); }
+				const event = parseModelEvent(data);
+				if (comparison && !isComparisonChunk(event.choices, finished)) { throw new Error('Invalid comparison response.'); }
+				if (event.usage) {
+					const { prompt_tokens, completion_tokens } = event.usage;
+					if (!comparison) { callbacks.onUsage?.({ inputTokens: prompt_tokens ?? 0, outputTokens: completion_tokens ?? 0 }); }
+					else if (Number.isSafeInteger(prompt_tokens) && Number.isSafeInteger(completion_tokens)) {
+						callbacks.onUsage?.({ inputTokens: prompt_tokens, outputTokens: completion_tokens, charge: attemptCharge(event.usage) });
+					}
+				}
 				const choice = event.choices?.[0];
 				if (typeof choice?.delta?.reasoning_content === 'string') { callbacks.onReasoning?.(choice.delta.reasoning_content); }
 				if (choice?.delta?.content) { callbacks.onToken(choice.delta.content); }
@@ -89,7 +126,7 @@ export class CustomProvider extends Disposable implements IAIProvider {
 						case 'stop': reason = 'end_turn'; break;
 						case 'tool_calls': reason = 'tool_use'; break;
 						case 'length': reason = 'max_tokens'; break;
-						default: throw new ModelTurnError('error', 'Model generation did not complete: ' + String(choice.finish_reason));
+						default: throw new ModelTurnError('error', describeUnexpectedModelStop(choice.finish_reason));
 					}
 				}
 			}
@@ -101,7 +138,15 @@ export class CustomProvider extends Disposable implements IAIProvider {
 				callbacks.onToolUse(call.name, input, call.id, error);
 			}
 			callbacks.onDone(reason === 'max_tokens' ? reason : calls.size ? 'tool_use' : reason);
-		} catch (err: unknown) { if (!(err instanceof Error && err.name === 'AbortError')) { this.logService.error('[CustomProvider]', err); callbacks.onError(err instanceof Error ? err : new Error(String(err))); } }
+		} catch (err: unknown) {
+			trace?.failed(signal.aborted);
+			if (err instanceof Error && err.name === 'AbortError') {
+				if (comparison && !signal.aborted) { callbacks.onError(new Error('Comparison stream interrupted.')); }
+			} else {
+				this.logService.error('[CustomProvider]', err);
+				callbacks.onError(err instanceof Error ? err : new Error(String(err)));
+			}
+		}
 	}
 
 	// ── Streaming Completion ─────────────────────────────────
@@ -116,36 +161,30 @@ export class CustomProvider extends Disposable implements IAIProvider {
 		try {
 			const body = { model: this.modelId, max_tokens: options.maxTokens || 4096, temperature: options.temperature ?? 0, messages: [{ role: 'system', content: COMPLETION_SYSTEM_PROMPT(fc.languageId, fc.filePath) }, { role: 'user', content: `<code_before>\n${prefix}\n</code_before>\n<code_after>\n${suffix}\n</code_after>` }], stream: true };
 			const res = await this._fetch('/chat/completions', body, signal);
-			const reader = res.body!.getReader();
-			const decoder = new TextDecoder();
-			let buffer = '', full = '';
-			while (true) {
-				const { done, value } = await reader.read();
-				if (done) { break; }
-				buffer += decoder.decode(value, { stream: true });
-
-				const lines = buffer.split('\n');
-				buffer = lines.pop() || '';
-
-				for (const line of lines) {
-					if (!line.startsWith('data: ')) { continue; }
-					const data = line.slice(6).trim();
-					if (data === '[DONE]') { callbacks.onDone(full); return; }
-					try { const t = JSON.parse(data).choices?.[0]?.delta?.content; if (t) { full += t; callbacks.onToken(t); } } catch {
-						buffer = line + '\n' + buffer;
-					}
-				}
+			let full = '';
+			for await (const data of providerEvents(res)) {
+				if (data.trim() === '[DONE]') { break; }
+				const token = parseModelEvent(data).choices?.[0]?.delta?.content;
+				if (typeof token === 'string' && token) { full += token; callbacks.onToken(token); }
 			}
+			signal.throwIfAborted();
 			callbacks.onDone(full);
 		} catch (err: unknown) { if (!(err instanceof Error && err.name === 'AbortError')) { callbacks.onError(err instanceof Error ? err : new Error(String(err))); } }
 	}
 
 	// ── Embeddings + Models ──────────────────────────────────
 
-	async embed(texts: string[], signal: AbortSignal = new AbortController().signal): Promise<number[][]> {
-		const res = await this._fetch('/embeddings', { model: 'text-embedding-3-small', input: texts }, signal);
-		const json: { data?: { index?: number; embedding: number[] }[] } = await res.json();
-		if (json.data?.length !== texts.length) { throw new Error('Invalid embedding response length'); }
+	async embed(texts: string[], signal: AbortSignal = new AbortController().signal, route?: IndexEmbeddingRoute): Promise<number[][]> {
+		// Reuse this connection's credential only at its original, exact base.
+		if (route && (route.provider !== this.id || route.endpoint !== this.apiBase)) {
+			throw new Error(localize('studio.models.embeddingConnection', '向量服务与当前连接不匹配。'));
+		}
+		const res = await this._fetch('/embeddings', { model: route?.model ?? 'text-embedding-3-small', input: texts, dimensions: route?.dimensions }, signal);
+		const json: { data?: { index?: number; embedding: number[] }[] } = await res.json().catch(() => {
+			signal.throwIfAborted();
+			throw new Error(localize('studio.models.invalidEmbedding', '向量服务返回的数据格式无效。'));
+		});
+		if (!Array.isArray(json?.data) || json.data.length !== texts.length) { throw new Error('Invalid embedding response length'); }
 		if (json.data.some(item => item.index !== undefined)) {
 			json.data.sort((a, b) => (a.index ?? -1) - (b.index ?? -1));
 			if (json.data.some((item, index) => item.index !== index)) { throw new Error('Invalid embedding response order'); }
@@ -164,14 +203,13 @@ export class CustomProvider extends Disposable implements IAIProvider {
 
 	// ── Helpers ──────────────────────────────────────────────
 
-	private async _fetch(path: string, body: unknown, signal: AbortSignal): Promise<Response> {
-		const url = (this.apiBase.endsWith('/') ? this.apiBase.slice(0, -1) : this.apiBase) + path;
-		const res = await fetch(url, {
-			// Credentials are scoped to this configured origin. Do not forward them through redirects.
-			method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + this.apiKey, 'HTTP-Referer': 'ai-studio', 'X-Title': 'AI Studio' }, body: JSON.stringify(body), signal,
-		});
-		if (!res.ok) { const text = await res.text(); throw new Error(`API ${res.status}: ${text.slice(0, 500)}`); }
-		return res;
+	private async _fetch(path: string, body: unknown, signal: AbortSignal, trace?: ModelRequestTrace): Promise<Response> {
+		const url = modelEndpoint(this.apiBase);
+		url.pathname = url.pathname.replace(/\/+$/, '') + path;
+		return postModelRequest(url.href, {
+			...(this.apiKey ? { Authorization: 'Bearer ' + this.apiKey } : {}),
+			'HTTP-Referer': 'ai-studio', 'X-Title': 'AI Studio',
+		}, body, signal, trace);
 	}
 
 	private _convertMessages(messages: AIMessage[]): unknown[] {

@@ -1,0 +1,56 @@
+{
+  "kind": "ai-studio.paging",
+  "version": 1,
+  "description": "离线合成案例。两份修改来自固定样例，检查结果摘录自本地演练。没有调用模型，也不会改动当前项目。",
+  "question": "修复分页函数。页码从 1 开始，整页应返回 size 条，最后一页保留剩余项。",
+  "file": "src/page.mjs",
+  "before": "export function page(items, number, size) {\n  const offset = number * size;\n  return items.slice(offset, offset + size - 1);\n}\n",
+  "cases": {
+    "case-1": "第一页返回完整的两项",
+    "case-2": "最后一页保留剩余的一项",
+    "case-3": "超出末页时返回空列表"
+  },
+  "original": {
+    "exitCode": 1,
+    "passed": [
+      "case-3"
+    ],
+    "failed": [
+      "case-1",
+      "case-2"
+    ]
+  },
+  "A": {
+    "selection": {
+      "startLine": 2,
+      "startColumn": 1,
+      "endLine": 2,
+      "endColumn": 32
+    },
+    "after": "export function page(items, number, size) {\n  const offset = (number - 1) * size;\n  return items.slice(offset, offset + size - 1);\n}\n",
+    "exitCode": 1,
+    "passed": [
+      "case-2",
+      "case-3"
+    ],
+    "failed": [
+      "case-1"
+    ]
+  },
+  "B": {
+    "selection": {
+      "startLine": 2,
+      "startColumn": 1,
+      "endLine": 3,
+      "endColumn": 49
+    },
+    "after": "export function page(items, number, size) {\n  const offset = (number - 1) * size;\n  return items.slice(offset, offset + size);\n}\n",
+    "exitCode": 0,
+    "passed": [
+      "case-1",
+      "case-2",
+      "case-3"
+    ],
+    "failed": []
+  }
+}

@@ -54,7 +54,8 @@ import { IAccessibilityService } from '../../../../../../platform/accessibility/
 import { MenuWorkbenchButtonBar } from '../../../../../../platform/actions/browser/buttonbar.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
 import { MenuId, MenuItemAction } from '../../../../../../platform/actions/common/actions.js';
-import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { selectAIModel } from '../../../../../../platform/ai/common/modelSelection.js';
 import { ContextKeyExpr, IContextKey, IContextKeyService, RawContextKey } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { registerAndCreateHistoryNavigationContext } from '../../../../../../platform/history/browser/contextScopedHistoryWidget.js';
@@ -93,11 +94,14 @@ import { filterModelsForSession, findDefaultModel, hasModelsTargetingSession, is
 import { getChatSessionType, LocalChatSessionUri } from '../../../common/model/chatUri.js';
 import { IChatResponseViewModel, isResponseVM } from '../../../common/model/chatViewModel.js';
 import { IChatAgentService } from '../../../common/participants/chatAgents.js';
+import { studioTeamMode } from '../../../common/studioTeamMode.js';
 import { ILanguageModelToolsService } from '../../../common/tools/languageModelToolsService.js';
 import { ChatHistoryNavigator } from '../../../common/widget/chatWidgetHistoryService.js';
 import { ChatSessionPrimaryPickerAction, ChatSubmitAction, IChatExecuteActionContext, OpenDelegationPickerAction, OpenModelPickerAction, OpenModePickerAction, OpenPermissionPickerAction, OpenSessionTargetPickerAction, OpenWorkspacePickerAction } from '../../actions/chatExecuteActions.js';
 import { AgentSessionProviders, getAgentSessionProvider } from '../../agentSessions/agentSessions.js';
 import { IAgentSessionsService } from '../../agentSessions/agentSessionsService.js';
+import { isReadOnlyStudioSource } from '../../../common/attachments/studioFileSelection.js';
+import { renderDraftSources } from '../../attachments/studioDraftSources.js';
 import { ChatAttachmentModel } from '../../attachments/chatAttachmentModel.js';
 import { IChatAttachmentWidgetRegistry } from '../../attachments/chatAttachmentWidgetRegistry.js';
 import { DefaultChatAttachmentWidget, ElementChatAttachmentWidget, FileAttachmentWidget, ImageAttachmentWidget, BrowserViewAttachmentWidget, NotebookCellOutputChatAttachmentWidget, PasteAttachmentWidget, PromptFileAttachmentWidget, PromptTextAttachmentWidget, SCMHistoryItemAttachmentWidget, SCMHistoryItemChangeAttachmentWidget, SCMHistoryItemChangeRangeAttachmentWidget, TerminalCommandAttachmentWidget, ToolSetOrToolItemAttachmentWidget } from '../../attachments/chatAttachmentWidgets.js';
@@ -123,6 +127,7 @@ import { ChatFollowups } from './chatFollowups.js';
 import { IChatInputNotificationService } from './chatInputNotificationService.js';
 import { ChatInputNotificationWidget } from './chatInputNotificationWidget.js';
 import { IChatInputPickerOptions } from './chatInputPickerActionItem.js';
+import { StudioTeamModeToggle } from './studioTeamModeToggle.js';
 import { ChatSelectedTools } from './chatSelectedTools.js';
 import { DelegationSessionPickerActionItem } from './delegationSessionPickerActionItem.js';
 import { ModelPickerActionItem, IModelPickerDelegate } from './modelPickerActionItem.js';
@@ -808,7 +813,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		if (persistedSelection) {
 			const result = shouldRestorePersistedModel(persistedSelection, persistedAsDefault, this.getModels(), this.location);
 			if (result.shouldRestore && result.model) {
-				this.setCurrentLanguageModel(result.model);
+				this.setCurrentLanguageModel(result.model, true);
 				this.checkModelSupported();
 			} else if (!result.model) {
 				this._waitForPersistedLanguageModel.value = this.languageModelsService.onDidChangeLanguageModels(e => {
@@ -818,7 +823,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 						const lateModel = { metadata: persistedModel, identifier: persistedSelection };
 						if (shouldRestoreLateArrivingModel(persistedSelection, persistedAsDefault, lateModel, this.location)) {
-							this.setCurrentLanguageModel(lateModel);
+							this.setCurrentLanguageModel(lateModel, true);
 							this.checkModelSupported();
 						}
 					} else {
@@ -1188,7 +1193,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 				});
 				if (syncResult.action === 'apply') {
 					logChangesToStateModel(this._inputModel, `applying selected model from input state for ${forSessionResource.toString()} in ${this._currentSessionKey}`, state, undefined, this.logService);
-					this.setCurrentLanguageModel(state.selectedModel);
+					this.setCurrentLanguageModel(state.selectedModel, true);
 				} else if (syncResult.action === 'default') {
 					logChangesToStateModel(this._inputModel, `applying default model from input state for ${forSessionResource.toString()} in ${this._currentSessionKey}`, state, undefined, this.logService);
 					this.setCurrentLanguageModelToDefault();
@@ -1263,7 +1268,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		}
 	}
 
-	public setCurrentLanguageModel(model: ILanguageModelChatMetadataAndIdentifier) {
+	public setCurrentLanguageModel(model: ILanguageModelChatMetadataAndIdentifier, restore = false) {
 		const modelDetails = this.getModels().map(m => `${m.identifier} (${m.metadata.id})`).join(', ');
 		logChangesToStateModel(this._inputModel, `setCurrentLanguageModel to ${model.identifier} in ${this._currentSessionKey}, modelDetials = ${modelDetails}`, undefined, undefined, this.logService);
 		this._currentLanguageModel.set(model, undefined);
@@ -1278,7 +1283,8 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this.storageService.store(this.getSelectedModelIsDefaultStorageKey(), !!model.metadata.isDefaultForLocation[this.location], StorageScope.APPLICATION, StorageTarget.USER);
 
 		// Sync ai-studio vendor model configuration to ai.* settings so the agent host can use it
-		if (model.metadata.vendor === AI_STUDIO_VENDOR_ID) {
+		const preserveRoute = restore && (model.metadata.studioExtension || this.configurationService.getValue('ai.apiType') === 'extension');
+		if (model.metadata.vendor === AI_STUDIO_VENDOR_ID && !preserveRoute) {
 			const groups = this.languageModelsConfigurationService.getLanguageModelsProviderGroups();
 			const group = groups.find(g => g.vendor === AI_STUDIO_VENDOR_ID && g.name === model.metadata.name);
 			if (group) {
@@ -1286,12 +1292,11 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 				if (settings) {
 					const apiType = (settings['apiType'] as string) || 'openai';
 					const endpoint = (settings['endpoint'] as string) || '';
-					void (async () => {
-						await this.configurationService.updateValue('ai.apiType', apiType, ConfigurationTarget.USER);
-						await this.configurationService.updateValue('ai.apiBase', endpoint, ConfigurationTarget.USER);
-						await this.configurationService.updateValue('ai.modelId', settings['modelId'] ?? '', ConfigurationTarget.USER);
-						await this.configurationService.updateValue('ai.modelName', model.metadata.name ?? '', ConfigurationTarget.USER);
-					})().catch(error => this.logService.error('[AI Studio] Failed to select model configuration', error));
+					if (model.metadata.studioExtension?.key !== (apiType === 'extension' ? endpoint : undefined)) { return; }
+					void selectAIModel(this.configurationService, {
+						name: group.name, modelId: typeof settings['modelId'] === 'string' ? settings['modelId'] : '',
+						apiType, endpoint, keylessEndpoint: settings['keylessEndpoint']
+					}).catch(error => this.logService.error('[AI Studio] Failed to select model configuration', error));
 				}
 			}
 		}
@@ -1529,7 +1534,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		const defaultModel = configuredModel ?? findDefaultModel(allModels, this.location);
 		if (defaultModel) {
 			logChangesToStateModel(this._inputModel, `setCurrentLanguageModelToDefault to ${defaultModel.identifier} in ${this._currentSessionKey}`, undefined, undefined, this.logService);
-			this.setCurrentLanguageModel(defaultModel);
+			this.setCurrentLanguageModel(defaultModel, true);
 		}
 	}
 
@@ -2548,9 +2553,9 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 				getActionMinWidth: action => {
 					const sessionType = this.getCurrentSessionType();
 					if (action.id === OpenModelPickerAction.ID && (!sessionType || sessionType === localChatSessionType)) {
-						// The combined Studio pill can truncate its model name; preserve it
-						// after trailing tool controls overflow in a narrow composer.
-						return 96;
+						// The Studio composer sheds secondary details before shortening
+						// the name. Keep the actual picker visible next to team mode.
+						return this.container.closest('.studio-chat-editor') ? 40 : 96;
 					}
 					return shorterChatInputActionIds.has(action.id) ? 22 : undefined;
 				},
@@ -2625,6 +2630,13 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		}));
 		this.inputActionsToolbar.getElement().classList.add('chat-input-toolbar');
 		this.inputActionsToolbar.context = { widget } satisfies IChatExecuteActionContext;
+		// Keep this session control separate from the submit toolbar and its keyboard gestures.
+		if (this.location === ChatAgentLocation.Chat && this.options.renderStyle !== 'compact' && !this.options.renderInputToolbarBelowInput) {
+			const mode = this.instantiationService.invokeFunction(studioTeamMode);
+			this._register(new StudioTeamModeToggle(toolbarsContainer, mode,
+				() => this.getCurrentSessionType() === localChatSessionType ? this.getCurrentSessionResource() : undefined,
+				widget.onDidChangeViewModel));
+		}
 		this._register(this.inputActionsToolbar.onDidChangeMenuItems(() => {
 			// Update container reference for the pickers (cloud sessions host them in the primary toolbar)
 			const toolbarElement = this.inputActionsToolbar.getElement();
@@ -2913,6 +2925,10 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 		const attachments = [...this.attachmentModel.attachments.entries()];
 		const hasAttachments = Boolean(attachments.length);
+		const studioDraft = hasAttachments && this.options.renderStyle !== 'compact' && !!this.container.closest('.studio-chat-editor');
+		if (studioDraft && this._widget) {
+			renderDraftSources(container, this._widget, this.instantiationService, store);
+		}
 
 		// Render implicit context (active editor in Ask mode, or selection)
 		let hasImplicitContext = false;
@@ -2988,7 +3004,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			const shouldFocusClearButton = index === Math.min(this._indexOfLastAttachedContextDeletedWithKeyboard, this.attachmentModel.size - 1) && this._indexOfLastAttachedContextDeletedWithKeyboard > -1;
 
 			let attachmentWidget;
-			const options = { shouldFocusClearButton, supportsDeletion: true };
+			const options = { shouldFocusClearButton, supportsDeletion: !studioDraft || !isReadOnlyStudioSource(attachment) };
 			const lm = this._currentLanguageModel.get();
 			if (attachment.kind === 'tool' || attachment.kind === 'toolset') {
 				attachmentWidget = this.instantiationService.createInstance(ToolSetOrToolItemAttachmentWidget, attachment, lm, options, container, this._contextResourceLabels);
@@ -3883,7 +3899,9 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		return {
 			editorBorder: 2,
 			inputPartHorizontalPadding: this.options.renderStyle === 'compact' ? 16 : 24,
-			inputPartHorizontalPaddingInside: this.options.renderStyle === 'compact' ? 12 : 10,
+			// Studio adds 10px on both sides of the editor, inside the native
+			// container's 6px padding. Reserve both edges when Monaco wraps text.
+			inputPartHorizontalPaddingInside: this.options.renderStyle === 'compact' ? 12 : this.container.closest('.studio-chat-editor') ? 32 : 10,
 			toolbarsWidth: this.options.renderStyle === 'compact' ? getToolbarsWidthCompact() : 0,
 			sideToolbarWidth: inputSideToolbarWidth > 0 ? inputSideToolbarWidth + 4 /*gap*/ : 0,
 		};

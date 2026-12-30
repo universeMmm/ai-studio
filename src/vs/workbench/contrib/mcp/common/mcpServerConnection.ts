@@ -13,6 +13,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { ILogger, log, LogLevel } from '../../../../platform/log/common/log.js';
 import { IMcpHostDelegate, IMcpMessageTransport } from './mcpRegistryTypes.js';
 import { McpServerRequestHandler } from './mcpServerRequestHandler.js';
+import { releaseMcpSandboxRuntime } from './mcpSandboxService.js';
 import { McpTaskManager } from './mcpTaskManager.js';
 import { IMcpClientMethods, IMcpPotentialSandboxBlock, IMcpServerConnection, McpCollectionDefinition, McpConnectionState, McpServerDefinition, McpServerLaunch } from './mcpTypes.js';
 
@@ -37,23 +38,25 @@ export class McpServerConnection extends Disposable implements IMcpServerConnect
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 	) {
 		super();
+		this._register(toDisposable(() => releaseMcpSandboxRuntime(launchDefinition)));
 	}
 
 	/** @inheritdoc */
 	public async start(methods: IMcpClientMethods): Promise<McpConnectionState> {
 		const currentState = this._state.get();
 		if (!McpConnectionState.canBeStarted(currentState.state)) {
-			return this._waitForState(McpConnectionState.Kind.Running, McpConnectionState.Kind.Error);
+			return this._waitForState(McpConnectionState.Kind.Running, McpConnectionState.Kind.Error, McpConnectionState.Kind.Stopped);
 		}
 
+		const previous = this._launch.value?.object;
 		this._launch.value = undefined;
 		this._state.set({ state: McpConnectionState.Kind.Starting }, undefined);
 		this._logger.info(localize('mcpServer.starting', 'Starting server {0}', this.definition.label));
 
 		try {
 			const launch = this._delegate.start(this._collection, this.definition, this.launchDefinition, { errorOnUserInteraction: this._errorOnUserInteraction });
-			this._launch.value = this.adoptLaunch(launch, methods);
-			return this._waitForState(McpConnectionState.Kind.Running, McpConnectionState.Kind.Error);
+			this._launch.value = this.adoptLaunch(launch, methods, launch === previous);
+			return this._waitForState(McpConnectionState.Kind.Running, McpConnectionState.Kind.Error, McpConnectionState.Kind.Stopped);
 		} catch (e) {
 			const errorState: McpConnectionState = {
 				state: McpConnectionState.Kind.Error,
@@ -64,7 +67,7 @@ export class McpServerConnection extends Disposable implements IMcpServerConnect
 		}
 	}
 
-	private adoptLaunch(launch: IMcpMessageTransport, methods: IMcpClientMethods): IReference<IMcpMessageTransport> {
+	private adoptLaunch(launch: IMcpMessageTransport, methods: IMcpClientMethods, reused: boolean): IReference<IMcpMessageTransport> {
 		const store = new DisposableStore();
 		const cts = new CancellationTokenSource();
 
@@ -79,8 +82,14 @@ export class McpServerConnection extends Disposable implements IMcpServerConnect
 		}));
 
 		let didStart = false;
+		let initial = true;
 		store.add(autorun(reader => {
 			const state = launch.state.read(reader);
+			// A reused transport can still expose the previous attempt's terminal
+			// state until the host begins its next launch.
+			const stale = reused && initial && state.state === McpConnectionState.Kind.Stopped && !state.reason;
+			initial = false;
+			if (stale) { return; }
 			this._state.set(state, undefined);
 			this._logger.info(localize('mcpServer.state', 'Connection state: {0}', McpConnectionState.toString(state)));
 
@@ -122,7 +131,11 @@ export class McpServerConnection extends Disposable implements IMcpServerConnect
 
 	public async stop(): Promise<void> {
 		this._logger.info(localize('mcpServer.stopping', 'Stopping server {0}', this.definition.label));
-		this._launch.value?.object.stop();
+		const transport = this._launch.value?.object;
+		transport?.stop();
+		if (transport && this._state.get().state === McpConnectionState.Kind.Starting && transport.state.get().state === McpConnectionState.Kind.Stopped) {
+			this._state.set(transport.state.get(), undefined);
+		}
 		await this._waitForState(McpConnectionState.Kind.Stopped, McpConnectionState.Kind.Error);
 	}
 

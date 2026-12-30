@@ -13,6 +13,8 @@ import packageJson from '../package.json' with { type: 'json' };
 import product from '../product.json' with { type: 'json' };
 import { getDependencies } from './linux/dependencies-generator.ts';
 import { recommendedDeps as debianRecommendedDependencies } from './linux/debian/dep-lists.ts';
+import type { DebianArchString } from './linux/debian/types.ts';
+import { prepareStudioDeb, requireStudioDebMaintainer, verifyStudioDeb } from './linux/studioDeb.ts';
 import { recommendedDeps as rpmRecommendedDependencies } from './linux/rpm/dep-lists.ts';
 import * as path from 'path';
 import * as cp from 'child_process';
@@ -24,7 +26,7 @@ const commit = getVersion(root);
 
 const linuxPackageRevision = Math.floor(new Date().getTime() / 1000);
 
-function getDebPackageArch(arch: string): string {
+function getDebPackageArch(arch: string): DebianArchString {
 	switch (arch) {
 		case 'x64': return 'amd64';
 		case 'armhf': return 'armhf';
@@ -33,10 +35,21 @@ function getDebPackageArch(arch: string): string {
 	}
 }
 
+const isStudioDeb = product.applicationName === 'ai-studio';
+const studioMaintainer = () => requireStudioDebMaintainer(process.env['AI_STUDIO_DEB_MAINTAINER']);
+
 function prepareDebPackage(arch: string) {
 	const binaryDir = '../VSCode-linux-' + arch;
 	const debArch = getDebPackageArch(arch);
 	const destination = '.build/linux/deb/' + debArch + '/' + product.applicationName + '-' + debArch;
+
+	if (isStudioDeb) {
+		return async function () {
+			const maintainer = studioMaintainer();
+			const dependencies = await getDependencies('deb', binaryDir, product.applicationName, debArch);
+			await prepareStudioDeb({ binaryDir, destination, arch: debArch, dependencies, maintainer, revision: linuxPackageRevision });
+		};
+	}
 
 	return async function () {
 		const dependencies = await getDependencies('deb', binaryDir, product.applicationName, debArch);
@@ -124,7 +137,11 @@ function buildDebPackage(arch: string) {
 	const cwd = `.build/linux/deb/${debArch}`;
 
 	return async () => {
-		await exec(`chmod 755 ${product.applicationName}-${debArch}/DEBIAN/postinst ${product.applicationName}-${debArch}/DEBIAN/prerm ${product.applicationName}-${debArch}/DEBIAN/postrm`, { cwd });
+		if (isStudioDeb) {
+			await verifyStudioDeb({ destination: path.join(cwd, product.applicationName + '-' + debArch), arch: debArch, maintainer: studioMaintainer() });
+		} else {
+			await exec(`chmod 755 ${product.applicationName}-${debArch}/DEBIAN/postinst ${product.applicationName}-${debArch}/DEBIAN/prerm ${product.applicationName}-${debArch}/DEBIAN/postrm`, { cwd });
+		}
 		await exec('mkdir -p deb', { cwd });
 		await exec(`fakeroot dpkg-deb -Zxz -b ${product.applicationName}-${debArch} deb`, { cwd });
 	};
@@ -288,7 +305,11 @@ const BUILD_TARGETS = [
 
 BUILD_TARGETS.forEach(({ arch }) => {
 	const debArch = getDebPackageArch(arch);
-	const prepareDebTask = task.define(`vscode-linux-${arch}-prepare-deb`, task.series(rimraf(`.build/linux/deb/${debArch}`), prepareDebPackage(arch)));
+	const cleanDeb = rimraf(`.build/linux/deb/${debArch}`);
+	const prepareDebTask = task.define(`vscode-linux-${arch}-prepare-deb`, task.series(
+		// Validate before deleting a previous package or contacting the sysroot cache.
+		...(isStudioDeb ? [async () => { studioMaintainer(); }] : []),
+		cleanDeb, prepareDebPackage(arch)));
 	task.task(prepareDebTask);
 	const buildDebTask = task.define(`vscode-linux-${arch}-build-deb`, buildDebPackage(arch));
 	task.task(buildDebTask);

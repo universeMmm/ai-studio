@@ -188,6 +188,7 @@ export interface ILanguageModelConfigurationSchema extends IJSONSchema {
 }
 
 export interface ILanguageModelChatMetadata {
+	readonly studioExtension?: { readonly key: string; readonly available: boolean };
 	readonly extension: ExtensionIdentifier;
 
 	readonly name: string;

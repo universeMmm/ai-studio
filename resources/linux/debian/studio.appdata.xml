@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+	<id>@@NAME@@.desktop</id>
+	<metadata_license>@@LICENSE@@</metadata_license>
+	<project_license>@@LICENSE@@</project_license>
+	<name>@@NAME_LONG@@</name>
+	<summary>Edit code and review changes with an AI assistant</summary>
+	<description>
+		<p>Inspect projects, edit code and review proposed changes alongside conversations with a configured model.</p>
+	</description>
+	<launchable type="desktop-id">@@NAME@@.desktop</launchable>
+</component>

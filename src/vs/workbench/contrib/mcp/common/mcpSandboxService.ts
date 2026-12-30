@@ -52,14 +52,24 @@ type SandboxLaunchDetails = {
 	tempDir: URI | undefined;
 };
 
+// Only the native wrapper may mark its resolved launch. Configuration and
+// extension-provided flags alone do not attest that a wrapper was applied.
+const wrappedLaunches = new WeakMap<McpServerLaunch, () => void>();
+export function releaseMcpSandboxRuntime(launch: McpServerLaunch): void {
+	const cleanup = wrappedLaunches.get(launch);
+	wrappedLaunches.delete(launch);
+	cleanup?.();
+}
+export function usesMcpSandboxRuntime(launch: McpServerLaunch): boolean {
+	return wrappedLaunches.has(launch);
+}
+
 export class McpSandboxService extends Disposable implements IMcpSandboxService {
 	readonly _serviceBrand: undefined;
 
-	private _sandboxSettingsId: string | undefined;
 	private _remoteEnvDetailsPromise: Promise<IRemoteAgentEnvironment | null>;
 	private readonly _defaultAllowedDomains: readonly string[] = ['registry.npmjs.org']; // Default allowed domains that are commonly needed for MCP servers, even if the user doesn't specify them in their sandbox config
-	private _defaultAllowWritePaths: string[] = ['~/.npm'];
-	private _sandboxConfigPerConfigurationTarget: Map<string, string> = new Map();
+	private readonly _defaultAllowWritePaths = ['~/.npm'];
 
 	constructor(
 		@IFileService private readonly _fileService: IFileService,
@@ -69,7 +79,6 @@ export class McpSandboxService extends Disposable implements IMcpSandboxService 
 		@IRemoteAgentService private readonly _remoteAgentService: IRemoteAgentService,
 	) {
 		super();
-		this._sandboxSettingsId = generateUuid();
 		this._remoteEnvDetailsPromise = this._remoteAgentService.getEnvironment();
 
 	}
@@ -94,23 +103,20 @@ export class McpSandboxService extends Disposable implements IMcpSandboxService 
 			const sandboxArgs = this._getSandboxCommandArgs(quotedCommand, quotedArgs, launchDetails.sandboxConfigPath);
 			const sandboxEnv = await this._getSandboxEnvVariables(launch.env, launchDetails.tempDir, launchDetails.rgPath, remoteAuthority);
 			if (launchDetails.srtPath) {
-				if (launchDetails.execPath) {
-					return {
-						...launch,
-						command: launchDetails.execPath,
-						args: [launchDetails.srtPath, ...sandboxArgs],
-						env: sandboxEnv,
-						type: McpServerTransportType.Stdio,
-					};
-				} else {
-					return {
-						...launch,
-						command: launchDetails.srtPath,
-						args: sandboxArgs,
-						env: sandboxEnv,
-						type: McpServerTransportType.Stdio,
-					};
+				const wrapped: McpServerLaunch = {
+					...launch,
+					command: launchDetails.execPath || launchDetails.srtPath,
+					args: launchDetails.execPath ? [launchDetails.srtPath, ...sandboxArgs] : sandboxArgs,
+					env: sandboxEnv,
+					type: McpServerTransportType.Stdio,
+				};
+				if (launchDetails.tempDir && launchDetails.sandboxConfigPath) {
+					const file = launchDetails.tempDir.with({ path: launchDetails.sandboxConfigPath });
+					wrappedLaunches.set(wrapped, () => {
+						void this._fileService.del(file).catch(() => this._logService.warn('McpSandboxService: Unable to remove temporary settings'));
+					});
 				}
+				return wrapped;
 			}
 			if (!launchDetails.execPath) {
 				this._logService.warn('McpSandboxService: execPath is unavailable, launching without sandbox runtime wrapper');
@@ -345,15 +351,11 @@ export class McpSandboxService extends Disposable implements IMcpSandboxService 
 
 	private async _updateSandboxConfig(tempDir: URI, configTarget: ConfigurationTarget, sandboxConfig?: IMcpSandboxConfiguration, launchCwd?: string): Promise<string> {
 		const normalizedSandboxConfig = this._withDefaultSandboxConfig(sandboxConfig, launchCwd);
-		let configFileUri: URI;
-		const configTargetKey = ConfigurationTargetToString(configTarget);
-		if (this._sandboxConfigPerConfigurationTarget.has(configTargetKey)) {
-			configFileUri = URI.parse(this._sandboxConfigPerConfigurationTarget.get(configTargetKey)!);
-		} else {
-			configFileUri = URI.joinPath(tempDir, `vscode-${configTargetKey}-mcp-sandbox-settings-${this._sandboxSettingsId}.json`);
-			this._sandboxConfigPerConfigurationTarget.set(configTargetKey, configFileUri.toString());
-		}
-		await this._fileService.createFile(configFileUri, VSBuffer.fromString(JSON.stringify(normalizedSandboxConfig, null, '\t')), { overwrite: true });
+		// Two services with the same configuration target can start concurrently.
+		// Each connection owns one immutable settings file for its entire lifetime.
+		const fileName = `vscode-${ConfigurationTargetToString(configTarget)}-mcp-sandbox-settings-${generateUuid()}.json`;
+		const configFileUri = URI.joinPath(tempDir, fileName);
+		await this._fileService.createFile(configFileUri, VSBuffer.fromString(JSON.stringify(normalizedSandboxConfig, null, '\t')), { overwrite: false });
 		return configFileUri.path;
 	}
 
@@ -361,11 +363,8 @@ export class McpSandboxService extends Disposable implements IMcpSandboxService 
 	//  even if they are not explicitly specified in the config provided by the user or the MCP server config.
 	private _withDefaultSandboxConfig(sandboxConfig?: IMcpSandboxConfiguration, launchCwd?: string): IMcpSandboxConfiguration {
 		const mergedAllowWrite = new Set(sandboxConfig?.filesystem?.allowWrite ?? []);
-		for (const defaultAllowWrite of this._getDefaultAllowWrite(launchCwd ? [launchCwd] : undefined)) {
-			if (defaultAllowWrite) {
-				mergedAllowWrite.add(defaultAllowWrite);
-			}
-		}
+		for (const path of this._defaultAllowWritePaths) { mergedAllowWrite.add(path); }
+		if (launchCwd?.trim()) { mergedAllowWrite.add(launchCwd.trim()); }
 
 		const mergedAllowedDomains = new Set(sandboxConfig?.network?.allowedDomains ?? []);
 		for (const defaultAllowedDomain of this._defaultAllowedDomains) {
@@ -388,15 +387,6 @@ export class McpSandboxService extends Disposable implements IMcpSandboxService 
 		};
 	}
 
-	private _getDefaultAllowWrite(directories?: string[]): readonly string[] {
-		for (const launchCwd of directories ?? []) {
-			const trimmed = launchCwd.trim();
-			if (trimmed) {
-				this._defaultAllowWritePaths.push(trimmed);
-			}
-		}
-		return this._defaultAllowWritePaths;
-	}
 
 	private _pathJoin = (os: OperatingSystem, ...segments: string[]) => {
 		const path = os === OperatingSystem.Windows ? win32 : posix;

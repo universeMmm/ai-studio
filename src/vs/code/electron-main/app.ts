@@ -3,9 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { app, BrowserWindow, desktopCapturer, Details, GPUFeatureStatus, net, powerMonitor, protocol, screen as electronScreen, session, Session, systemPreferences, WebFrameMain, type WebContents } from 'electron';
+import { app, BrowserWindow, desktopCapturer, Details, GPUFeatureStatus, type IpcMainInvokeEvent, net, powerMonitor, protocol, screen as electronScreen, session, Session, systemPreferences, WebFrameMain, type WebContents } from 'electron';
 import { addUNCHostToAllowlist, disableUNCAccessRestrictions } from '../../base/node/unc.js';
 import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
+import { StudioSessionRelay } from './studioSessionRelay.js';
 import { hostname, release } from 'os';
 import { initWindowsVersionInfo } from '../../base/node/windowsVersion.js';
 import { VSBuffer } from '../../base/common/buffer.js';
@@ -19,7 +20,7 @@ import { join, posix } from '../../base/common/path.js';
 import { IProcessEnvironment, isLinux, isLinuxSnap, isMacintosh, isWindows, OS } from '../../base/common/platform.js';
 import { assertType } from '../../base/common/types.js';
 import { URI } from '../../base/common/uri.js';
-import { generateUuid } from '../../base/common/uuid.js';
+import { generateUuid, isUUID } from '../../base/common/uuid.js';
 import { registerContextMenuListener } from '../../base/parts/contextmenu/electron-main/contextmenu.js';
 import { getDelayedChannel, ProxyChannel, StaticRouter } from '../../base/parts/ipc/common/ipc.js';
 import { Server as ElectronIPCServer } from '../../base/parts/ipc/electron-main/ipc.electron.js';
@@ -28,8 +29,27 @@ import { Server as NodeIPCServer } from '../../base/parts/ipc/node/ipc.net.js';
 import { IProxyAuthService, ProxyAuthService } from '../../platform/native/electron-main/auth.js';
 import { localize } from '../../nls.js';
 import { fetchWebPage } from '../../platform/ai/electron-main/webFetch.js';
+import { readStudioPdf } from '../../platform/ai/electron-main/studioPdfReader.js';
 import { searchWeb } from '../../platform/ai/node/webSearch.js';
 import { restoreRollbackFile } from '../../platform/ai/node/restoreRollbackFile.js';
+import { captureGitInputs } from '../../platform/ai/node/gitBaseline.js';
+import { inspectTurnContents } from '../../platform/ai/node/turnContents.js';
+import { isVerifiableStart } from '../../platform/ai/common/turnContents.js';
+import { PagingWorkspaceStore } from '../../platform/ai/node/pagingWorkspaceStore.js';
+import { WorkflowScheduleStore } from '../../platform/ai/node/workflowScheduleStore.js';
+import type { ScheduleRequest } from '../../platform/ai/common/workflowSchedule.js';
+import type { PagingOperation } from '../../platform/ai/common/pagingWorkspace.js';
+import { isGitInputQueryList } from '../../platform/ai/common/gitInput.js';
+import { operateGlobalRule, operateWorkspaceFile } from '../../platform/ai/node/workspaceFile.js';
+import { ExternalFileGrants } from '../../platform/ai/node/externalFileGrants.js';
+import type { ExternalFileRequest } from '../../platform/ai/common/externalFileAccess.js';
+import { type LocalFileScope, WorktreeGrants } from '../../platform/ai/node/worktreeGrants.js';
+import { SessionWorktrees } from '../../platform/ai/node/sessionWorktrees.js';
+import { TurnPairStore } from '../../platform/ai/node/turnPairStore.js';
+import type { TurnPairOperation } from '../../platform/ai/common/turnPair.js';
+import type { SessionWorktreeRequest } from '../../platform/ai/common/sessionWorktree.js';
+import { nativeFilePlatform, type NativeFileRequest } from '../../platform/ai/common/nativeFileRequest.js';
+import { nativeFileHelperName } from '../../platform/ai/node/nativeFile.js';
 import { AICommandOptions, runAICommand } from '../../platform/ai/node/commandRunner.js';
 import { createAICommandSandboxContext } from '../../platform/ai/node/commandSandbox.js';
 import { IBackupMainService } from '../../platform/backup/electron-main/backup.js';
@@ -103,7 +123,7 @@ import { getAllWindowsExcludingOffscreen, IWindowsMainService, OpenContext } fro
 import { ICodeWindow } from '../../platform/window/electron-main/window.js';
 import { WindowsMainService } from '../../platform/windows/electron-main/windowsMainService.js';
 import { ActiveWindowManager } from '../../platform/windows/node/windowTracker.js';
-import { hasWorkspaceFileExtension } from '../../platform/workspace/common/workspace.js';
+import { hasWorkspaceFileExtension, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier } from '../../platform/workspace/common/workspace.js';
 import { IWorkspacesService } from '../../platform/workspaces/common/workspaces.js';
 import { IWorkspacesHistoryMainService, WorkspacesHistoryMainService } from '../../platform/workspaces/electron-main/workspacesHistoryMainService.js';
 import { WorkspacesMainService } from '../../platform/workspaces/electron-main/workspacesMainService.js';
@@ -157,6 +177,7 @@ export class CodeApplication extends Disposable {
 	};
 
 	private windowsMainService: IWindowsMainService | undefined;
+	private workspaceManagement: IWorkspacesManagementMainService | undefined;
 	private auxiliaryWindowsMainService: IAuxiliaryWindowsMainService | undefined;
 	private nativeHostMainService: INativeHostMainService | undefined;
 
@@ -639,6 +660,138 @@ export class CodeApplication extends Disposable {
 		};
 		validatedIpcMain.handle('vscode:ai-studio:exec', (event, opts: AICommandOptions) =>
 			withCancellation(event.sender, opts.requestId ?? generateUuid(), signal => runAICommand(opts, signal)));
+		validatedIpcMain.handle('vscode:ai-studio:pdf', async (event, id: string, data: unknown, range: unknown, limit: unknown) => {
+			if (typeof id !== 'string' || !isUUID(id) || !this.windowsMainService?.getWindowByWebContents(event.sender)) { return undefined; }
+			return withCancellation(event.sender, id, signal => readStudioPdf(this.environmentMainService, data, range, limit, signal));
+		});
+		const worktrees = new WorktreeGrants(runAICommand);
+		const localScope = async ({ sender, senderFrame }: IpcMainInvokeEvent): Promise<LocalFileScope | undefined> => {
+			const window = this.windowsMainService?.getWindowByWebContents(sender);
+			const workspace = window?.openedWorkspace;
+			if (!window || !workspace) { return undefined; }
+			const isCurrent = () => !sender.isDestroyed() && senderFrame === sender.mainFrame
+				&& !window.config?.remoteAuthority && window.openedWorkspace?.id === workspace.id;
+			if (!isCurrent()) { return undefined; }
+			const roots = isSingleFolderWorkspaceIdentifier(workspace) ? [workspace.uri]
+				: isWorkspaceIdentifier(workspace) && workspace.configPath.scheme === Schemas.file
+					? (await this.workspaceManagement?.resolveLocalWorkspace(workspace.configPath))?.folders.map(folder => folder.uri) : undefined;
+			return roots && isCurrent() ? { sender, workspace: workspace.id, roots, isCurrent } : undefined;
+		};
+		const schedules = new WorkflowScheduleStore(join(this.environmentMainService.userDataPath, 'studio-workflow-schedules'));
+		validatedIpcMain.handle('vscode:ai-studio:workflowSchedule', async (event, root: string, profile: string, request: ScheduleRequest) => {
+			const current = await localScope(event);
+			const window = this.windowsMainService?.getWindowByWebContents(event.sender);
+			if (!current || !window || !window.profile || window.profile.id !== profile || typeof root !== 'string') {
+				return { ok: false, reason: 'scope' };
+			}
+			return schedules.request({ ...current, isCurrent: () => current.isCurrent() && window.profile?.id === profile }, root, profile, request);
+		});
+		const fileHelper = join(this.environmentMainService.appRoot, this.environmentMainService.isBuilt ? '' : '.build',
+			'ai-file', nativeFileHelperName);
+		const sessionWorktrees = new SessionWorktrees(join(this.environmentMainService.userDataPath, 'studio-worktrees'), fileHelper);
+		const turnPairs = new TurnPairStore(sessionWorktrees, fileHelper);
+		validatedIpcMain.handle('vscode:ai-studio:turnPair', async (event, request: string, workspace: string, id: string, operation: TurnPairOperation) => {
+			const denied = { ok: false, reason: 'closed' } as const;
+			if (!nativeFilePlatform || typeof request !== 'string' || !isUUID(request)) { return denied; }
+			return withCancellation(event.sender, request, async signal => {
+				const scope = await localScope(event);
+				if (!scope || scope.workspace !== workspace || scope.roots.length !== 1) { return denied; }
+				return turnPairs.run(scope, id, operation, signal, async () => {
+					const current = await localScope(event);
+					return !!current && current.workspace === workspace && current.isCurrent() && scope.isCurrent()
+						&& current.roots.length === 1 && current.roots[0].toString() === scope.roots[0].toString();
+				});
+			});
+		});
+		validatedIpcMain.handle('vscode:ai-studio:gitBaseline', async (event, id: string, workspace: string, root: string, queries: unknown, expectedRepository?: unknown, inspect?: unknown) => {
+			const denied = { baseline: { ok: false, reason: 'scope' }, matches: [] } as const;
+			if (typeof id !== 'string' || !isUUID(id) || !isGitInputQueryList(queries)
+				|| (inspect !== undefined && (!isVerifiableStart(inspect) || inspect.repository !== expectedRepository))
+				|| (expectedRepository !== undefined && (typeof expectedRepository !== 'string' || !/^[a-f0-9]{64}$/.test(expectedRepository)))) { return denied; }
+			// A workspace file can change before the renderer observes the edit.
+			// Require agreement with the live sender, never use caller-provided roots for I/O.
+			const agrees = (scope: LocalFileScope | undefined): scope is LocalFileScope => !!scope && scope.workspace === workspace
+				&& scope.roots.length === 1 && scope.roots[0].toString() === root;
+			return withCancellation(event.sender, id, async signal => {
+				const scope = await localScope(event);
+				if (!agrees(scope)) { return denied; }
+				const checkout = { ...scope, helper: fileHelper, linkedDirectory: () => sessionWorktrees.linkedDirectory(scope) };
+				const result = inspect !== undefined ? await inspectTurnContents(checkout, signal, inspect, queries)
+					: await captureGitInputs(checkout, signal, queries, expectedRepository);
+				const current = await localScope(event);
+				// Resolving a workspace file may yield after the Git read has finished.
+				if (signal.aborted) { return { baseline: { ok: false, reason: 'cancelled' }, matches: [] } as const; }
+				return scope.isCurrent() && agrees(current) ? result : denied;
+			});
+		});
+		validatedIpcMain.handle('vscode:ai-studio:sessionWorktrees', async (event, id: string, workspace: string, request: SessionWorktreeRequest) => {
+			const denied = { ok: false, reason: 'scope' } as const;
+			if (typeof id !== 'string' || !isUUID(id)) { return denied; }
+			return withCancellation(event.sender, id, async signal => {
+				const scope = await localScope(event);
+				if (!scope || !scope.isCurrent() || scope.workspace !== workspace) { return denied; }
+				return sessionWorktrees.run(scope, request, signal, async () => {
+					const latest = await localScope(event);
+					return !!latest && latest.workspace === workspace && latest.isCurrent() && scope.isCurrent()
+						&& latest.roots.length === scope.roots.length && latest.roots.every((root, i) => root.toString() === scope.roots[i].toString());
+				});
+			});
+		});
+		validatedIpcMain.handle('vscode:ai-studio:createWorktree', async (event, source: string, id: string) => {
+			const scope = await localScope(event);
+			if (!scope || !(isLinux || isMacintosh) || typeof id !== 'string' || !isUUID(id)) { throw new Error('Invalid worktree request'); }
+			return withCancellation(event.sender, id, signal => worktrees.create(scope, source, id, signal));
+		});
+		validatedIpcMain.handle('vscode:ai-studio:releaseWorktree', async (event, path: string) => {
+			if (event.senderFrame !== event.sender.mainFrame) { return false; }
+			try {
+				const scope = await localScope(event);
+				return !!scope && !!await worktrees.lookup(scope, path);
+			} finally {
+				worktrees.release(event.sender, path);
+			}
+		});
+		const paging = new PagingWorkspaceStore(this.environmentMainService.tmpDir.fsPath, fileHelper);
+		validatedIpcMain.handle('vscode:ai-studio:paging', async ({ sender, senderFrame }, requestId: string, id: string, operation: PagingOperation) => {
+			const window = this.windowsMainService?.getWindowByWebContents(sender);
+			if (!window || senderFrame !== sender.mainFrame || window.config?.remoteAuthority || !(isMacintosh || isLinux)
+				|| typeof requestId !== 'string' || !isUUID(requestId)) { return { ok: false, reason: 'unavailable' }; }
+			return withCancellation(sender, requestId, signal => paging.run(sender, close => {
+				sender.once('destroyed', close);
+				sender.once('did-start-loading', close);
+				return () => {
+					sender.removeListener('destroyed', close);
+					sender.removeListener('did-start-loading', close);
+				};
+			}, id, operation, signal));
+		});
+		const externalFiles = new ExternalFileGrants(fileHelper);
+		validatedIpcMain.handle('vscode:ai-studio:externalFile', async (event, id: string, request: ExternalFileRequest) => {
+			const denied = { ok: false, reason: 'denied' } as const;
+			if (!nativeFilePlatform || typeof id !== 'string' || !isUUID(id)) { return denied; }
+			return withCancellation(event.sender, id, async signal => {
+				const scope = await localScope(event);
+				return scope ? externalFiles.run(scope, request, signal) : denied;
+			});
+		});
+		validatedIpcMain.handle('vscode:ai-studio:globalRule', async ({ sender, senderFrame }, request: NativeFileRequest) => {
+			const window = this.windowsMainService?.getWindowByWebContents(sender);
+			if (!window || senderFrame !== sender.mainFrame || window.config?.remoteAuthority || !nativeFilePlatform
+				|| typeof request?.requestId !== 'string' || !isUUID(request.requestId)) { return { ok: false, reason: 'invalidTarget' }; }
+			return withCancellation(sender, request.requestId, signal => operateGlobalRule(this.environmentMainService.userHome, request, fileHelper, signal));
+		});
+		validatedIpcMain.handle('vscode:ai-studio:workspaceFile', async (event, request: NativeFileRequest) => {
+			const denied = { ok: false, reason: 'invalidTarget' } as const;
+			if (typeof request?.requestId !== 'string' || !isUUID(request.requestId)) { return denied; }
+			return withCancellation(event.sender, request.requestId, async signal => {
+				const scope = await localScope(event);
+				if (!scope) { return denied; }
+				const grant = await worktrees.lookup(scope, request.root);
+				if (!scope.isCurrent()) { return denied; }
+				return operateWorkspaceFile(grant ? [grant.root] : scope.roots, request, fileHelper,
+					grant ? AbortSignal.any([signal, grant.signal]) : signal);
+			});
+		});
 		validatedIpcMain.handle('vscode:ai-studio:sandboxContext', () => createAICommandSandboxContext(
 			this.environmentMainService.appRoot, this.environmentMainService.userHome.fsPath, this.environmentMainService.tmpDir.fsPath));
 		validatedIpcMain.handle('vscode:ai-studio:webFetch', (event, opts: { requestId: string; url: unknown }) =>
@@ -1231,6 +1384,7 @@ export class CodeApplication extends Disposable {
 
 		// Workspaces
 		const workspacesManagementMainService = new WorkspacesManagementMainService(this.environmentMainService, this.logService, this.userDataProfilesMainService, backupMainService, dialogMainService);
+		this.workspaceManagement = workspacesManagementMainService;
 		services.set(IWorkspacesManagementMainService, workspacesManagementMainService);
 		services.set(IWorkspacesService, new SyncDescriptor(WorkspacesMainService, undefined, false /* proxied to other processes */));
 		services.set(IWorkspacesHistoryMainService, new SyncDescriptor(WorkspacesHistoryMainService, undefined, false));
@@ -1361,6 +1515,7 @@ export class CodeApplication extends Disposable {
 		mainProcessElectronServer.registerChannel('webContentExtractor', webContentExtractorChannel);
 
 		// Workspaces
+		disposables.add(new StudioSessionRelay(accessor.get(IWindowsMainService), this.userDataProfilesMainService));
 		const workspacesChannel = ProxyChannel.fromService(accessor.get(IWorkspacesService), disposables);
 		mainProcessElectronServer.registerChannel('workspaces', workspacesChannel);
 

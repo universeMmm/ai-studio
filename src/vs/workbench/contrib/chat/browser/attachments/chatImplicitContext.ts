@@ -16,7 +16,7 @@ import { ICodeEditorService } from '../../../../../editor/browser/services/codeE
 import { isLocation, Location } from '../../../../../editor/common/languages.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
-import { EditorsOrder } from '../../../../common/editor.js';
+import { EditorCloseContext, EditorsOrder, SideBySideEditor } from '../../../../common/editor.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { getNotebookEditorFromEditorPane, INotebookEditor } from '../../../notebook/browser/notebookBrowser.js';
 import { WebviewEditor } from '../../../webviewPanel/browser/webviewEditor.js';
@@ -124,9 +124,27 @@ export class ChatImplicitContextContribution extends Disposable implements IWork
 				widget.input.implicitContext.setValues([]);
 			}
 		}));
+		// Opening a source from history selects text in a real editor. A chat
+		// editor can outlive that source and reuse its widget for a new session.
+		// Drop only implicit context from a closed selection, never user attachments.
+		this._register(editorService.onDidCloseEditor(event => {
+			if (event.context === EditorCloseContext.MOVE) {
+				return;
+			}
+			for (const widget of this.chatWidgetService.getAllWidgets()) {
+				const context = widget.input?.implicitContext;
+				if (context?.values.some(item => item.isSelection && this.selectionClosed(item.uri))) {
+					context.setValues([]);
+				}
+			}
+		}));
 		this._register(this.chatWidgetService.onDidAddWidget(async (widget) => {
 			await this.updateImplicitContext(widget);
 		}));
+	}
+
+	private selectionClosed(uri: URI | undefined): boolean {
+		return uri?.scheme === Schemas.file && !this.editorService.findEditors(uri, { supportSideBySide: SideBySideEditor.ANY }).length;
 	}
 
 	private findActiveCodeEditor(): ICodeEditor | undefined {
@@ -268,7 +286,8 @@ export class ChatImplicitContextContribution extends Disposable implements IWork
 			newValue = undefined;
 		}
 
-		if (cancelTokenSource.token.isCancellationRequested) {
+		// A provider or ignore check may finish after the last editor closed.
+		if (cancelTokenSource.token.isCancellationRequested || (isSelection && this.selectionClosed(uri))) {
 			return;
 		}
 

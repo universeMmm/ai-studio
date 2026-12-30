@@ -1,0 +1,359 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.studio-comparison {
+	--ink: var(--studio-ink, var(--vscode-editor-foreground));
+	--paper: var(--studio-canvas, var(--vscode-editor-background));
+	--secondary: var(--studio-secondary, var(--vscode-descriptionForeground));
+	--edge: var(--studio-hairline, var(--vscode-widget-border));
+	--tint: var(--studio-tint, var(--vscode-textLink-foreground));
+	--soft: color-mix(in srgb, var(--ink) 4.5%, var(--paper));
+	--hover: color-mix(in srgb, var(--ink) 8%, var(--paper));
+	--good: var(--vscode-chat-linesAddedForeground, var(--ink));
+	--bad: var(--vscode-chat-linesRemovedForeground, var(--ink));
+	background: var(--paper);
+	color: var(--ink);
+	container-type: inline-size;
+	overflow: auto;
+	overscroll-behavior: contain;
+	font-size: 13px;
+	line-height: 20px;
+	user-select: text;
+}
+.studio-comparison .compare-page {
+	max-width: 1184px;
+	margin-inline: auto;
+	box-sizing: border-box;
+	padding: 20px clamp(16px, 4cqi, 40px) 32px;
+}
+.studio-comparison .compare-page :is(h1, h2, h3, p, pre) { margin: 0; }
+.studio-comparison .compare-page :is(h1, h2, h3) { font-weight: 600; text-wrap: balance; }
+.studio-comparison .compare-page h1 { font-size: 24px; line-height: 32px; }
+.studio-comparison .compare-page h2 { font-size: 17px; line-height: 24px; }
+.studio-comparison .compare-page h3 { font-size: 14px; line-height: 22px; }
+.studio-comparison .compare-page p { color: var(--secondary); overflow-wrap: anywhere; }
+.studio-comparison .compare-page :is(button, select, summary) {
+	font: inherit;
+	cursor: pointer;
+	color: inherit;
+	background: transparent;
+	border: 1px solid transparent;
+	user-select: none;
+	border-radius: 8px;
+	min-height: 30px;
+	padding: 4px 8px;
+	display: inline-flex;
+	justify-content: center;
+	align-items: center;
+	gap: 6px;
+	box-sizing: border-box;
+}
+.studio-comparison .compare-page :is(button, summary):hover { background: var(--hover); }
+.studio-comparison .compare-page :is(button, select, summary, pre, details):focus-visible {
+	outline: 2px solid var(--studio-focus, var(--vscode-focusBorder));
+	outline-offset: 1px;
+}
+.studio-comparison .compare-page :is(button, h2) > .codicon { color: inherit; }
+.studio-comparison .compare-top,
+.studio-comparison .compare-conditions,
+.studio-comparison .compare-files-heading,
+.studio-comparison .compare-verdict,
+.studio-comparison .compare-code-title,
+.studio-comparison .compare-selection h3 {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.studio-comparison .compare-top {
+	font-size: 12px;
+	color: var(--secondary);
+	margin-inline-start: -6px;
+}
+.studio-comparison .compare-top .compare-close { width: 32px; }
+.studio-comparison .compare-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+	margin-inline-start: auto;
+}
+.studio-comparison .compare-actions .compare-status { color: var(--ink); }
+.studio-comparison .compare-actions .compare-status:empty { display: none; }
+.studio-comparison .compare-actions button { color: var(--tint); }
+.studio-comparison .compare-actions button .codicon { font-size: 14px; }
+.studio-comparison .compare-conditions { margin-inline-start: auto; position: relative; }
+.studio-comparison .compare-conditions select {
+	appearance: none;
+	padding-inline-end: 26px;
+	color: var(--ink);
+	background: var(--soft);
+	max-width: 100%;
+}
+.studio-comparison .compare-conditions .codicon { position: absolute; inset-inline-end: 7px; font-size: 13px; pointer-events: none; }
+.studio-comparison .compare-intro { margin: 24px 0 20px; }
+.studio-comparison .compare-intro p { margin-top: 6px; font-size: 14px; line-height: 22px; }
+.studio-comparison :is(.compare-tabs, .compare-sides) {
+	display: inline-flex;
+	max-width: 100%;
+	padding: 3px;
+	box-sizing: border-box;
+	gap: 2px;
+	border-radius: 10px;
+	background: var(--hover);
+	color: var(--secondary);
+}
+.studio-comparison :is(.compare-tabs, .compare-sides) button {
+	flex: 1 1 auto;
+	padding: 4px 16px;
+	white-space: nowrap;
+	font-weight: 500;
+	border-radius: 7px;
+}
+.studio-comparison .compare-sides button { min-height: 26px; min-width: 36px; padding: 2px 8px; }
+.studio-comparison .compare-page :is(.compare-tabs, .compare-sides) button:is([aria-selected=true], [aria-pressed=true]) {
+	color: var(--ink);
+	background: var(--paper);
+	box-shadow: 0 1px 3px rgb(0 0 0 / 14%);
+	border-color: var(--vscode-contrastBorder, transparent);
+}
+.studio-comparison .compare-content {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) clamp(280px, 34%, 360px);
+	gap: clamp(20px, 3cqi, 40px);
+	margin-top: 28px;
+	align-items: start;
+}
+.studio-comparison .compare-main, .studio-comparison .compare-files { min-width: 0; }
+.studio-comparison .compare-verdict > .codicon { font-size: 20px; }
+.studio-comparison .compare-page .compare-verdict > .codicon-pass { color: var(--good); }
+.studio-comparison .compare-warning {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	margin-bottom: 16px;
+}
+.studio-comparison .compare-warning strong { font-size: 16px; font-weight: 600; }
+.studio-comparison .compare-warning .codicon { color: var(--vscode-editorWarning-foreground); align-self: start; margin-top: 2px; }
+.studio-comparison .compare-warning p { margin-top: 6px; }
+.studio-comparison .compare-checks {
+	width: 100%;
+	border-collapse: collapse;
+	margin: 14px 0 28px;
+	font-size: 13px;
+}
+.studio-comparison .compare-checks :is(td, th) { text-align: start; padding: 9px 0; border-bottom: 1px solid var(--edge); }
+.studio-comparison .compare-checks th { font-weight: 500; overflow-wrap: anywhere; }
+.studio-comparison .compare-checks thead { color: var(--secondary); font-size: 12px; }
+.studio-comparison .compare-checks :is(td, th):not(:first-child) { width: 23%; text-align: center; }
+.studio-comparison .compare-checks .compare-result { min-width: 78px; padding-inline: 4px; color: var(--secondary); white-space: nowrap; }
+.studio-comparison .compare-checks [data-state="已修复"] { color: var(--good); }
+.studio-comparison .compare-checks [data-state$="失败"] { color: var(--bad); }
+.studio-comparison .compare-models {
+	width: 100%;
+	margin: 16px 0;
+	border-collapse: collapse;
+	table-layout: fixed;
+	text-align: start;
+	overflow-wrap: anywhere;
+	font-size: 12px;
+}
+.studio-comparison .compare-models :is(th, td) {
+	padding: 7px 6px;
+	border-bottom: 1px solid var(--edge);
+	text-align: start;
+	font-weight: 400;
+	vertical-align: top;
+	font-variant-numeric: tabular-nums;
+}
+.studio-comparison .compare-models th:first-child { width: 25%; padding-left: 0; color: var(--secondary); }
+.studio-comparison .compare-models thead th { font-weight: 600; }
+.studio-comparison .compare-output code { display: block; margin: 6px 0 12px; color: var(--secondary); overflow-wrap: anywhere; }
+.studio-comparison .compare-output details { padding-block: 3px; border-block-end: 1px solid var(--edge); }
+.studio-comparison .compare-output summary { width: 100%; justify-content: space-between; min-height: 36px; padding-inline: 2px 8px; }
+.studio-comparison .compare-output summary::-webkit-details-marker { display: none; }
+.studio-comparison .compare-output details[open] .codicon { transform: rotate(180deg); }
+.studio-comparison .compare-output p { margin: 8px 0; font-size: 12px; }
+.studio-comparison .compare-page :is(pre, code) { font: 12px/19px var(--monaco-monospace-font); }
+.studio-comparison .compare-page pre {
+	max-width: 100%;
+	box-sizing: border-box;
+	padding: 12px;
+	overflow: auto;
+	color: var(--ink);
+	background: var(--soft);
+	border-radius: 10px;
+}
+.studio-comparison .compare-files {
+	background: var(--soft);
+	border-radius: 16px;
+	padding: 16px;
+	outline: 1px solid var(--vscode-contrastBorder, transparent);
+}
+.studio-comparison .compare-files-heading { justify-content: space-between; }
+.studio-comparison .compare-paths { display: grid; gap: 4px; margin-top: 12px; }
+.studio-comparison .compare-paths .compare-path {
+	justify-content: start;
+	text-align: start;
+	min-width: 0;
+	max-width: 100%;
+	flex: 1 1 auto;
+	gap: 8px;
+}
+.studio-comparison .compare-path-name { min-width: 0; overflow-wrap: anywhere; }
+.studio-comparison .compare-path-name strong { font-weight: 600; }
+.studio-comparison .compare-path .codicon { flex: none; }
+.studio-comparison .compare-counts {
+	display: inline-flex;
+	gap: 6px;
+	flex: none;
+	margin-inline-start: auto;
+	font-size: 12px;
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+}
+.studio-comparison .compare-counts .plus { color: var(--good); }
+.studio-comparison .compare-counts .minus { color: var(--bad); }
+.monaco-workbench:is(.hc-black, .hc-light) .studio-comparison .compare-counts span { color: inherit; }
+.studio-comparison .compare-path[aria-pressed=true] { color: var(--studio-selected-ink, var(--tint)); background: var(--studio-selected); }
+.studio-comparison .compare-files .compare-snippet { padding: 0; margin-top: 12px; border-radius: 8px; }
+.studio-comparison .compare-snippet > span {
+	display: block;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	padding: 4px 8px 4px 22px;
+	text-indent: -14px;
+}
+.studio-comparison .compare-snippet .plus { background: color-mix(in srgb, var(--good) 9%, var(--paper)); }
+.studio-comparison .compare-snippet .minus { background: color-mix(in srgb, var(--bad) 9%, var(--paper)); }
+.studio-comparison .compare-files .compare-open-code { color: var(--tint); margin: 8px 0 0 -4px; padding-inline: 4px; }
+.studio-comparison .compare-files .compare-open-code .codicon { font-size: 14px; }
+.studio-comparison .compare-files :is(.compare-preview, .compare-back, .compare-adopt) {
+	display: flex;
+	width: 100%;
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	font-weight: 500;
+	min-height: 34px;
+	margin-top: 14px;
+}
+.studio-comparison .compare-files :is(.compare-preview, .compare-back, .compare-adopt):hover { background: var(--vscode-button-hoverBackground); }
+.studio-comparison .compare-files:has(.compare-adopt) .compare-back { color: var(--ink); background: transparent; }
+.studio-comparison .compare-files:has(.compare-adopt) .compare-back:hover { background: var(--hover); }
+.studio-comparison .compare-files .compare-adopt { margin-top: 4px; }
+.studio-comparison .compare-files p { margin-top: 12px; }
+.studio-comparison .compare-footnote { color: var(--secondary); border-top: 1px solid var(--edge); margin-top: 28px; padding-top: 16px; font-size: 12px; line-height: 18px; }
+.studio-comparison .compare-main > h2 + p { margin-top: 8px; }
+.studio-comparison .compare-selection { margin-top: 22px; }
+.studio-comparison .compare-selection pre { margin-top: 8px; }
+.studio-comparison :is(.compare-selection h3, .compare-code-title) span { font-size: 12px; font-weight: 400; color: var(--secondary); }
+.studio-comparison .compare-editor { height: clamp(220px, 42vh, 530px); margin-top: 16px; border: 1px solid var(--edge); border-radius: 10px; overflow: hidden; }
+.studio-comparison .compare-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@container (max-width: 730px) {
+	.studio-comparison .compare-page { padding: 12px 18px 24px; }
+	.studio-comparison .compare-intro { margin: 12px 0; }
+	.studio-comparison .compare-intro h1 { font-size: 20px; line-height: 26px; }
+	.studio-comparison .compare-intro p { font-size: 13px; line-height: 20px; }
+	.studio-comparison .compare-content { grid-template-columns: minmax(0, 1fr); margin-top: 18px; }
+	.studio-comparison .compare-files { padding: 12px; }
+	.studio-comparison .compare-page:has(.compare-editor) .compare-intro { display: none; }
+	.studio-comparison .compare-page:has(.compare-editor) .compare-tabs { margin-top: 8px; }
+	.studio-comparison .compare-content:has(.compare-editor) { margin-top: 10px; gap: 10px; }
+	.studio-comparison .compare-content:has(.compare-editor) .compare-files {
+		order: -1;
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 8px;
+		padding: 6px 8px;
+		border-radius: 10px;
+	}
+	/* Keep the actual diff above the write action in a split editor. */
+	.studio-comparison .compare-turn .compare-content[data-preview=true] .compare-files { order: 0; }
+	.studio-comparison .compare-turn:has([data-preview=true]) .compare-caption {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.studio-comparison .compare-content:has(.compare-editor) .compare-files-heading h3 { display: none; }
+	.studio-comparison .compare-content:has(.compare-editor) .compare-paths {
+		display: flex;
+		flex-wrap: wrap;
+		flex: 1 1 130px;
+		min-width: 0;
+		margin-top: 0;
+		gap: 2px;
+	}
+	.studio-comparison .compare-content:has(.compare-editor) :is(.compare-preview, .compare-back, .compare-adopt) {
+		width: auto;
+		margin-top: 0;
+		padding-inline: 12px;
+		min-height: 30px;
+	}
+	.studio-comparison .compare-content:has(.compare-editor) .compare-disabled { font-size: 12px; margin-top: 0; }
+	.studio-comparison .compare-editor { margin-top: 8px; }
+}
+@container (max-width: 420px) {
+	.studio-comparison .compare-conditions > span { display: none; }
+	.studio-comparison .compare-tabs { width: 100%; }
+	.studio-comparison .compare-tabs button { padding-inline: 4px; }
+	.studio-comparison .compare-checks { font-size: 12px; }
+	.studio-comparison .compare-files-heading { flex-wrap: wrap; }
+	.studio-comparison .compare-checks .compare-result { min-width: 0; gap: 2px; }
+	.studio-comparison .compare-checks .compare-result .codicon { display: none; }
+}
+.monaco-workbench:is(.hc-black, .hc-light) .studio-comparison :is(.compare-tabs, .compare-sides) button:is([aria-selected=true], [aria-pressed=true]) {
+	background: var(--studio-selected);
+	color: var(--studio-selected-ink);
+}
+.monaco-workbench:is(.hc-black, .hc-light) .studio-comparison button { border-color: var(--vscode-contrastBorder); }
+
+.studio-comparison .compare-top .compare-case { color: var(--tint); }
+.studio-comparison .compare-case-dialog {
+	width: min(440px, calc(100vw - 32px));
+	box-sizing: border-box;
+	max-height: calc(100vh - 40px);
+	margin: auto;
+	border: 1px solid var(--edge);
+	border-radius: 18px;
+	padding: 20px 22px;
+	background: var(--paper);
+	color: var(--ink);
+	font-size: 13px;
+	line-height: 21px;
+	box-shadow: 0 18px 70px #0003;
+	overscroll-behavior: contain;
+}
+.studio-comparison .compare-case-dialog::backdrop { background: #0004; }
+.studio-comparison .compare-case-dialog :is(.case-head, .case-actions) {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.studio-comparison .compare-case-dialog .case-head { justify-content: space-between; margin-bottom: 6px; }
+.studio-comparison .compare-case-dialog .case-actions { justify-content: end; flex-wrap: wrap; margin-top: 18px; }
+.studio-comparison .compare-case-dialog .case-open { margin-top: 12px; background: var(--soft); color: var(--tint); }
+.studio-comparison .compare-case-dialog .case-preview { margin-top: 18px; border-top: 1px solid var(--edge); padding-top: 16px; }
+.studio-comparison .compare-case-dialog .case-preview p { margin-top: 4px; }
+.studio-comparison .compare-case-dialog .case-preview summary { display: list-item; color: var(--tint); margin-top: 6px; padding-inline-start: 0; }
+.studio-comparison .compare-case-dialog .case-preview pre {
+	max-height: 24vh;
+	background: var(--soft);
+	font: 12px/18px var(--monaco-monospace-font);
+	padding: 12px;
+	overflow: auto;
+	border-radius: 9px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.studio-comparison .compare-case-dialog .case-status:not(:empty) { color: var(--ink); margin-top: 12px; }
+.studio-comparison .compare-case-dialog .case-save { background: var(--vscode-button-background); color: var(--vscode-button-foreground); padding-inline: 14px; }
+.studio-comparison .compare-case-dialog .case-save:hover { background: var(--vscode-button-hoverBackground); }
+.studio-comparison .compare-case-dialog button:disabled { opacity: .55; cursor: default; }
+@media (max-height: 510px) {
+	.studio-comparison .compare-case-dialog { padding: 12px 18px; line-height: 19px; }
+	.studio-comparison .compare-case-dialog .case-preview { padding-top: 10px; margin-top: 12px; }
+	.studio-comparison .compare-case-dialog .case-actions { margin-top: 10px; }
+}

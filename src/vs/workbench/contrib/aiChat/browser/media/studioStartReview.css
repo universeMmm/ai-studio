@@ -1,0 +1,402 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.monaco-workbench dialog.studio-start-review {
+	box-sizing: border-box;
+	width: min(484px, 100vw - 32px);
+	max-height: calc(100vh - 40px);
+	overflow: auto;
+	overscroll-behavior: contain;
+	scrollbar-width: thin;
+	scrollbar-color: var(--studio-hairline) transparent;
+	padding: 14px 24px 20px;
+	border: 1px solid var(--vscode-contrastBorder, var(--studio-hairline));
+	border-radius: 18px;
+	background: var(--studio-canvas);
+	color: var(--studio-ink);
+	box-shadow: 0 14px 44px var(--vscode-widget-shadow);
+	font: inherit;
+	line-height: 20px;
+	user-select: text;
+}
+.studio-start-review::backdrop { background: rgb(0 0 0 / 26%); }
+.studio-start-review :is(header, dd, dd > span, h3, button) {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.studio-start-review :is(header, footer, small) {
+	color: var(--studio-secondary);
+	font-size: var(--studio-caption-size);
+	font-weight: 400;
+}
+.studio-start-review header {
+	justify-content: space-between;
+	position: sticky;
+	top: -14px;
+	padding-block-start: 10px;
+	margin-block-start: -10px;
+	background: var(--studio-canvas);
+	z-index: 1;
+}
+.studio-start-review button {
+	width: 30px;
+	height: 30px;
+	margin-inline-end: -6px;
+	justify-content: center;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--studio-secondary);
+	border: 1px solid transparent;
+	cursor: pointer;
+}
+.studio-start-review button:hover { background: var(--vscode-list-hoverBackground); }
+.studio-start-review :is(button, dd[tabindex]):focus-visible { outline: 2px solid var(--studio-focus); }
+/* Keep source actions and their replacement results clear of the sticky
+   header and rounded edge when keyboard focus moves in a short viewport. */
+.studio-start-review .studio-start-files :is(button, dd[tabindex]) {
+	scroll-margin-block: 52px 12px;
+}
+.studio-start-review dd[tabindex]:focus-visible {
+	justify-self: end;
+	max-inline-size: 100%;
+	border-radius: 5px;
+	outline-offset: 1px;
+}
+.studio-start-review .studio-start-refresh {
+	margin-inline: auto 4px;
+	width: auto;
+	padding-inline: 8px;
+	color: var(--studio-tint);
+	font: inherit;
+	font-weight: 500;
+}
+.studio-start-review .studio-start-refresh[aria-disabled=true] { color: var(--studio-secondary); cursor: progress; }
+.studio-start-refresh .codicon { font-size: 14px; }
+.studio-start-review .studio-start-notice {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 9px 12px;
+	margin-block-end: 14px;
+	border-radius: 10px;
+	color: var(--studio-ink);
+	background: color-mix(in srgb, var(--studio-tint) 8%, var(--studio-canvas));
+	outline: 1px solid var(--vscode-contrastBorder, transparent);
+}
+.studio-start-review .studio-start-notice strong { font-weight: 550; }
+.studio-start-review .studio-start-notice small { display: block; text-wrap: pretty; }
+.studio-start-notice > .codicon { align-self: flex-start; padding-block-start: 2px; }
+.studio-start-notice .codicon { color: var(--studio-tint); }
+.studio-start-review .studio-start-notice[data-kind="changed"] {
+	background: color-mix(in srgb, var(--vscode-editorWarning-foreground) 10%, var(--studio-canvas));
+}
+.studio-start-notice[data-kind="changed"] .codicon { color: var(--vscode-editorWarning-foreground); }
+.studio-start-review .studio-start-body { min-height: 56px; overflow-wrap: anywhere; }
+.studio-start-heading {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 4px 10px;
+	margin: 6px 0 16px;
+}
+.studio-start-review h2 { margin: 0; font-size: 20px; line-height: 26px; font-weight: 600; }
+.studio-start-question {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--studio-secondary);
+	font-size: var(--studio-caption-size);
+	overflow-wrap: anywhere;
+}
+.studio-start-question .codicon { font-size: 15px; }
+.studio-start-question:not([data-state="same"]) .codicon { color: var(--vscode-editorWarning-foreground); }
+.studio-start-review h3 { justify-content: space-between; flex-wrap: wrap; margin: 16px 0 8px; font-size: inherit; font-weight: 600; }
+.studio-start-review dl {
+	display: grid;
+	grid-template-columns: minmax(5em, max-content) minmax(0, 1fr);
+	margin: 0;
+	row-gap: 10px;
+	column-gap: 10px;
+	font-variant-numeric: tabular-nums;
+}
+.studio-start-review dd { justify-content: end; margin: 0; flex-wrap: wrap; font-weight: 500; column-gap: 12px; overflow-wrap: anywhere; }
+.studio-start-review dd > span { min-inline-size: 4em; }
+.studio-start-review dd[data-part="commit"] small { font-family: var(--monaco-monospace-font); }
+.studio-start-review .studio-start-context { display: block; margin-block-start: 6px; text-wrap: pretty; }
+.studio-start-unverified {
+	margin-block-start: 8px;
+	border-block-start: 1px solid var(--studio-hairline);
+	font-size: var(--studio-caption-size);
+	color: var(--studio-secondary);
+}
+.studio-start-unverified summary {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 30px;
+	margin-block-start: 4px;
+	border-radius: 6px;
+	color: var(--studio-ink);
+	font-weight: 500;
+	cursor: pointer;
+	list-style: none;
+}
+.studio-start-unverified summary:hover { background: var(--vscode-list-hoverBackground); }
+.studio-start-unverified summary:focus-visible { outline: 2px solid var(--studio-focus); }
+.studio-start-unverified summary .codicon { color: var(--studio-secondary); font-size: 14px; }
+.studio-start-unverified[open] summary .codicon { transform: rotate(90deg); }
+.studio-start-review .studio-start-unverified dl {
+	margin: 2px 4px 6px 20px;
+	row-gap: 4px;
+	grid-template-columns: fit-content(45%) minmax(0, 1fr);
+}
+.studio-start-unverified dd { color: var(--studio-ink); }
+.studio-start-unverified small { margin-inline: auto 4px; }
+.studio-start-unverified:not([open]) small { display: none; }
+.studio-start-note small { display: flex; flex-wrap: wrap; gap: 0 8px; }
+.studio-start-review .studio-start-note .studio-start-context { margin: 0; }
+.studio-start-note .studio-start-context::before { content: "·"; margin-inline-end: 8px; }
+.studio-start-review .studio-start-files {
+	grid-template-columns: fit-content(45%) minmax(0, 1fr);
+	align-items: baseline;
+}
+.studio-start-files dt { text-wrap: balance; }
+.studio-start-review :is(.studio-start-check-sessions, .studio-start-check-memory, .studio-start-check-personal-rule, .studio-start-check-skills, .studio-start-compare) {
+	width: auto;
+	height: auto;
+	min-height: 28px;
+	min-width: 0;
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	margin: -3px 0;
+	padding-inline: 7px;
+	background: color-mix(in srgb, var(--studio-tint) 8%, var(--studio-canvas));
+	color: var(--studio-tint);
+	font: inherit;
+	font-size: var(--studio-caption-size);
+	font-weight: 500;
+}
+.studio-start-review .studio-start-sessions { column-gap: 8px; }
+.studio-start-review .studio-start-files:has(.studio-start-check-personal-rule):has(.studio-start-check-memory) { row-gap: 10px; }
+.studio-start-sessions .studio-start-ready::before { content: "·"; margin-inline-end: 8px; }
+.studio-start-review .studio-start-notice[data-kind="source"] { align-items: start; padding-block: 12px; }
+.studio-start-review .studio-start-notice[data-kind="source"] small { margin-block-start: 2px; }
+.studio-start-files dd { gap: 2px 12px; }
+.studio-start-files dd > span { justify-content: end; }
+.studio-start-review .studio-start-files .codicon-info { color: var(--studio-tint); }
+.studio-start-review dd .codicon { color: inherit; font-size: 15px; }
+.studio-start-review [data-state="same"] .codicon { color: var(--vscode-chat-linesAddedForeground); }
+.studio-start-review [data-state="different"] .codicon { color: var(--vscode-editorWarning-foreground); }
+.studio-start-review :is([data-state="unknown"], [data-state="unavailable"], [data-state="missing"], [data-state="omitted"]) { color: var(--studio-secondary); }
+.studio-start-review p { margin: 10px 0 0; }
+.studio-start-review .studio-start-note { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--studio-hairline); }
+.studio-start-review .studio-start-disclosure {
+	margin-block-start: 14px;
+	border-radius: 11px;
+	background: color-mix(in srgb, var(--studio-ink) 5%, var(--studio-canvas));
+	outline: 1px solid var(--vscode-contrastBorder, transparent);
+}
+.studio-start-review .studio-start-inspect {
+	width: 100%;
+	height: auto;
+	margin: 0;
+	padding: 8px 12px;
+	font: inherit;
+	font-weight: 500;
+	color: var(--studio-ink);
+	column-gap: 8px;
+	text-align: start;
+}
+.studio-start-inspect-summary {
+	display: flex;
+	flex: 1;
+	min-inline-size: 0;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	align-items: baseline;
+	column-gap: inherit;
+	overflow-wrap: anywhere;
+}
+.studio-start-inspect .codicon:first-child { color: var(--studio-tint); font-size: 15px; }
+.studio-start-inspect .codicon:last-child { color: var(--studio-secondary); font-size: 14px; }
+.studio-start-inspect[aria-expanded=true] .codicon:last-child { transform: rotate(90deg); }
+.studio-start-inspect[aria-disabled=true] { cursor: progress; }
+.studio-start-review .studio-start-compare .codicon { font-size: 12px; color: inherit; }
+.studio-start-review .studio-turn-run {
+	width: fit-content;
+	max-inline-size: 100%;
+	height: auto;
+	min-height: 32px;
+	margin: 8px 0 0 auto;
+	padding: 4px 10px;
+	font-weight: 500;
+	color: var(--studio-tint);
+	background: color-mix(in srgb, var(--studio-tint) 9%, var(--studio-canvas));
+}
+.studio-start-review .studio-turn-run .codicon { color: inherit; font-size: 14px; }
+.studio-start-compare[aria-expanded=true] .codicon { transform: rotate(90deg); }
+.studio-start-compare[aria-disabled=true] { cursor: progress; }
+.studio-selection-difference:not([hidden]) {
+	margin-block-start: 10px;
+	padding: 10px 12px;
+	background: color-mix(in srgb, var(--studio-ink) 5%, var(--studio-canvas));
+	outline: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: 10px;
+	overflow-wrap: anywhere;
+}
+.studio-start-review .studio-selection-difference dl {
+	grid-template-columns: fit-content(35%) minmax(0, 1fr);
+	margin-block: 8px;
+	row-gap: 4px;
+}
+.studio-start-review .studio-selection-difference dd { justify-content: space-between; }
+.studio-selection-difference dd > span { font-weight: 400; }
+.studio-selection-difference strong { font-weight: 600; }
+.studio-selection-difference > small { display: block; text-wrap: pretty; }
+.studio-start-review :is(.studio-start-disclosure, .studio-start-notice, .studio-selection-difference) small {
+	color: var(--studio-secondary-on-tint);
+}
+.studio-start-contents:not([hidden]) {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 4px 12px;
+	padding: 8px 14px 12px;
+	overflow-wrap: anywhere;
+	font-variant-numeric: tabular-nums;
+}
+.studio-start-review .studio-start-contents dl {
+	flex: 1 0 100%;
+	display: flex;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 4px 20px;
+}
+.studio-start-contents dl > div {
+	display: flex;
+	align-items: baseline;
+	gap: 6px 12px;
+	justify-content: space-between;
+}
+.studio-start-contents dl:has(dd > span:nth-child(2)) > div { flex-basis: 100%; }
+.studio-start-contents dt { flex-shrink: 0; font-weight: 500; }
+.studio-start-review .studio-start-contents dd { gap: 2px 10px; }
+.studio-start-review .studio-start-contents dd > span {
+	min-inline-size: 0;
+	color: var(--studio-secondary-on-tint);
+	font-size: var(--studio-caption-size);
+	font-weight: 400;
+	gap: 5px;
+}
+.studio-start-contents b { font-size: var(--studio-body-size); color: var(--studio-ink); font-weight: 600; }
+.studio-start-review footer { margin-top: 12px; display: flex; flex-wrap: wrap; text-wrap: balance; }
+.studio-start-review footer > span { min-inline-size: 0; overflow-wrap: anywhere; }
+@media (max-width: 460px) {
+	.monaco-workbench dialog.studio-start-review { padding-inline: 16px; }
+	.studio-start-review .studio-start-files dd { column-gap: 6px; }
+	.studio-start-files .studio-start-cursor small { text-wrap: balance; text-align: end; }
+	.studio-start-review .studio-start-compare { padding-inline: 5px; gap: 2px; }
+	.studio-start-review .studio-start-inspect { column-gap: 6px; }
+	.studio-start-review .studio-start-contents dl { column-gap: 16px; }
+}
+@media (max-height: 540px) {
+	.monaco-workbench dialog.studio-start-review { padding-block: 10px 14px; max-height: calc(100vh - 24px); }
+	.studio-start-review header { top: -10px; }
+	.studio-start-heading { margin-block: 0 10px; }
+	.studio-start-review h2 { font-size: 18px; }
+	.studio-start-review dl { row-gap: 6px; }
+	.studio-start-review .studio-start-note { margin-block: 10px 4px; padding-top: 8px; }
+	.studio-start-review .studio-start-notice { margin-bottom: 8px; padding-block: 6px; }
+	.studio-start-review:has(.studio-start-automatic) dl { row-gap: 4px; }
+	/* Keep a version warning and the privacy notice in view together. */
+	.studio-start-result > dl:has([data-part="built-in-input"], [data-part="team-tools"]) { row-gap: 4px; }
+	.studio-start-result:has([data-part="team-tools"]) { line-height: 18px; }
+	.studio-start-result:has(.studio-start-automatic) > dl:has([data-part="team-tools"]) { row-gap: 3px; }
+	.studio-start-review:has(.studio-start-automatic) .studio-start-note { margin-top: 7px; padding-top: 6px; }
+	.studio-start-review .studio-start-disclosure { margin-block-start: 8px; }
+	.studio-start-review .studio-start-contents:not([hidden]) { gap: 2px 12px; padding-block: 4px 8px; }
+	.studio-start-review .studio-start-context { margin-block-start: 2px; }
+	.studio-start-review:has(.studio-start-unverified[open]) {
+		line-height: 18px;
+	}
+	.studio-start-review:has(.studio-start-unverified[open]) .studio-start-result > dl:not(.studio-start-files) { row-gap: 3px; }
+	.studio-start-review .studio-start-unverified[open] { margin-block-start: 4px; }
+	.studio-start-review .studio-start-unverified summary { margin-block-start: 1px; }
+	.studio-start-review .studio-start-unverified dl { margin-block: 0; row-gap: 1px; }
+	.studio-start-review .studio-start-inspect { padding-block: 5px; }
+	.studio-start-review footer { margin-top: 6px; }
+	/* Leave both attachment records and the history warning readable at 600 × 440. */
+	.monaco-workbench dialog.studio-start-review:has(.studio-start-files [data-part="input-1"]) {
+		line-height: 18px;
+		padding-bottom: 10px;
+	}
+	.studio-start-review:has(.studio-start-files [data-part="input-1"]) h3 { margin-block: 8px 6px; }
+	.studio-start-review:has(.studio-start-files [data-part="input-1"]) .studio-start-result > dl:not(.studio-start-files) { row-gap: 3px; }
+	/* Keep the privacy notice in view beside both kinds of inputs. */
+	.monaco-workbench .studio-start-review:has([data-part="personal-rule"]):has(.studio-start-files + .studio-start-automatic) {
+		line-height: 18px;
+		padding-bottom: 10px;
+	}
+	.studio-start-review:has([data-part="personal-rule"]) .studio-start-result > dl:not(.studio-start-files) { row-gap: 3px; }
+	/* Fit the additional model row above expanded disk details without
+	   shrinking the file actions or pushing the privacy notice offscreen. */
+	.studio-start-review:has(.studio-start-contents:not([hidden])) .studio-start-result > dl:has([data-part="model-input"]) {
+		row-gap: 3px;
+	}
+}
+@media (min-height: 541px) and (max-height: 680px) {
+	.studio-start-result:has([data-part="team-tools"]):has(.studio-start-automatic) {
+		line-height: 18px;
+	}
+	.studio-start-result:has(.studio-start-automatic) > dl:has([data-part="team-tools"]) { row-gap: 5px; }
+	.studio-start-result:has([data-part="team-tools"]) .studio-start-automatic { margin-block: 10px 6px; padding-top: 8px; }
+	.studio-start-result:has([data-part="team-tools"]):has(.studio-start-automatic) .studio-start-notice {
+		padding-block: 6px;
+		margin-bottom: 8px;
+	}
+}
+
+/* Pair the four short repository facts in a short, wide review.
+   Keep the longer model, permission and comparison rows at full width. */
+@media (min-width: 580px) and (max-height: 540px) {
+	.monaco-workbench dialog.studio-start-review:is(:has([data-part="team-tools"]):has(.studio-start-automatic), :has(.studio-start-contents:not([hidden])), :has(.studio-start-files [data-part="input-1"])) {
+		width: min(536px, 100vw - 32px);
+	}
+	.studio-start-result:has(.studio-start-automatic) > dl:has([data-part="team-tools"]),
+	.studio-start-review:is(:has(.studio-start-contents:not([hidden])), :has(.studio-start-files [data-part="input-1"])) .studio-start-result > dl:has([data-part="commit"]) {
+		grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+	}
+	.studio-start-result:has(.studio-start-automatic) > dl:has([data-part="team-tools"]) > dt:is(:nth-of-type(2), :nth-of-type(4)),
+	.studio-start-review:is(:has(.studio-start-contents:not([hidden])), :has(.studio-start-files [data-part="input-1"])) .studio-start-result > dl:has([data-part="commit"]) > dt:is(:nth-of-type(2), :nth-of-type(4)) {
+		margin-inline-start: 14px;
+	}
+	.studio-start-result:has(.studio-start-automatic) > dl:has([data-part="team-tools"]) > dd:nth-of-type(n+5),
+	.studio-start-review:is(:has(.studio-start-contents:not([hidden])), :has(.studio-start-files [data-part="input-1"])) .studio-start-result > dl:has([data-part="commit"]) > dd:nth-of-type(n+5) {
+		grid-column: 2 / -1;
+	}
+}
+
+@media (max-height: 420px) {
+	.monaco-workbench dialog.studio-start-review { line-height: 18px; padding-bottom: 10px; }
+	.monaco-workbench dialog.studio-start-review:has(.studio-start-unverified[open]) {
+		max-height: calc(100dvh - 10px);
+		padding-bottom: 8px;
+	}
+	.studio-start-review .studio-start-unverified dl { row-gap: 0; }
+	.studio-start-review:has(.studio-start-unverified[open]) .studio-start-disclosure { margin-block-start: 4px; }
+	.studio-start-heading { margin-bottom: 6px; }
+	.studio-start-review dl { row-gap: 4px; }
+	.studio-start-result > dl:has([data-part="built-in-input"]) { row-gap: 2px; }
+	.studio-start-review :is(.studio-start-inspect, .studio-start-compare) { min-height: 32px; }
+	.studio-start-review .studio-start-note { margin-top: 8px; padding-top: 6px; }
+	.studio-start-review:has(.studio-start-contents:not([hidden])) .studio-start-result > dl:has([data-part="model-input"]) {
+		row-gap: 2px;
+		line-height: 17px;
+	}
+}

@@ -6,6 +6,7 @@
 import { decodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { CancellationError } from '../../../../base/common/errors.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { Lazy } from '../../../../base/common/lazy.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -28,7 +29,7 @@ import { ChatResponseResource, getAttachableImageExtension } from '../../chat/co
 import { LanguageModelPartAudience } from '../../chat/common/languageModels.js';
 import { CountTokensCallback, ILanguageModelToolsService, IPreparedToolInvocation, IToolConfirmationMessages, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, IToolResultInputOutputDetails, ToolDataSource, ToolProgress, ToolSet } from '../../chat/common/tools/languageModelToolsService.js';
 import { IMcpRegistry } from './mcpRegistryTypes.js';
-import { IMcpServer, IMcpService, IMcpTool, IMcpToolResourceLinkContents, McpResourceURI, McpToolResourceLinkMimeType, McpToolVisibility } from './mcpTypes.js';
+import { IMcpServer, IMcpService, IMcpTool, IMcpToolResourceLinkContents, McpResourceURI, McpServerCacheState, McpToolResourceLinkMimeType, McpToolVisibility } from './mcpTypes.js';
 import { mcpServerToSourceData } from './mcpTypesUtils.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { McpServer } from './mcpServer.js';
@@ -209,9 +210,23 @@ class McpToolImplementation implements IToolImpl {
 		@IImageResizeService private readonly _imageResizeService: IImageResizeService,
 	) { }
 
-	async prepareToolInvocation(context: IToolInvocationPreparationContext): Promise<IPreparedToolInvocation> {
+	async prepareToolInvocation(context: IToolInvocationPreparationContext, token: CancellationToken, bindStudioTarget?: (isCurrent: () => boolean) => void): Promise<IPreparedToolInvocation> {
 		const tool = this._tool;
 		const server = this._server;
+		if (bindStudioTarget) {
+			// Startup is separately bounded before offering a tool to Studio.
+			if (token.isCancellationRequested || server.cacheState.get() !== McpServerCacheState.Live) { throw new CancellationError(); }
+			const connection = server.connection.get();
+			const handler = connection?.handler.get();
+			const live = server.tools.get().find(t => t.id === tool.id && (t.visibility & McpToolVisibility.Model) && equals(t.definition, tool.definition));
+			if (!connection || !handler || !live) { throw new CancellationError(); }
+			bindStudioTarget(() => isContributionEnabled(server.enablement.get()) && server.cacheState.get() === McpServerCacheState.Live
+				&& server.connection.get() === connection && connection.handler.get() === handler && server.tools.get().includes(live));
+			return {
+				confirmationMessages: { confirmResults: !!tool.definition.annotations?.openWorldHint },
+				originMessage: server.definition.label,
+			};
+		}
 		// ToDO: need to be revisited as the first tool invocation doesnt have sandbox info and we are optimistically assuming it is not sandboxed. We should ideally have the sandbox info.
 		const sandboxEnabled = await McpServer.callOn(server, async (_handler, connection) => {
 			return connection.definition.sandboxEnabled;
@@ -260,13 +275,14 @@ class McpToolImplementation implements IToolImpl {
 		};
 	}
 
-	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, progress: ToolProgress, token: CancellationToken) {
+	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, progress: ToolProgress, token: CancellationToken, studioDispatch?: () => void) {
 
 		const result: IToolResult = {
 			content: []
 		};
 
 		const callResult = await this._tool.callWithProgress(invocation.parameters as Record<string, unknown>, progress, {
+			studioDispatch,
 			chatRequestId: invocation.chatRequestId,
 			chatSessionResource: invocation.context?.sessionResource,
 			traceparent: invocation.traceparent,

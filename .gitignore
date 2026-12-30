@@ -48,6 +48,11 @@ coverage/
 # Temp
 tmp/
 temp/
-.ai-studio/
 docs/
 _do_task9.py
+
+# Keep Studio state private even after a case-only directory rename.
+# Only the preferences file is shareable. A directory of that name stays ignored.
+**/.[aA][iI]-[sS][tT][uU][dD][iI][oO]/*
+!**/.ai-studio/config.json
+**/.ai-studio/config.json/

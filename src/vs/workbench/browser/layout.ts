@@ -1912,8 +1912,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		if (hidden && this.paneCompositeService.getActivePaneComposite(ViewContainerLocation.Sidebar)) {
 			this.paneCompositeService.hideActivePaneComposite(ViewContainerLocation.Sidebar);
 
-			if (!this.isAuxiliaryBarMaximized()) {
-				this.focusPanelOrEditor(); // do not auto focus when auxiliary bar is maximized
+			// Collapsing the sidebar must not dismiss a focused quick widget
+			// (for example a retry draft) or interrupt auxiliary view navigation.
+			if (!this.isAuxiliaryBarMaximized() && !this.hasFocus(Parts.AUXILIARYBAR_PART) && !getActiveElement()?.closest('.quick-input-widget')) {
+				this.focusPanelOrEditor();
 			}
 		}
 

@@ -8,7 +8,7 @@ import { DeferredPromise } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
 import { IMarkdownString } from '../../../../../base/common/htmlContent.js';
-import { DisposableStore, IReference } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable, IReference } from '../../../../../base/common/lifecycle.js';
 import { autorun, autorunSelfDisposable, IObservable, IReader } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { hasKey } from '../../../../../base/common/types.js';
@@ -22,13 +22,14 @@ import { IAutostartResult } from '../../../mcp/common/mcpTypes.js';
 import { ICellEditOperation } from '../../../notebook/common/notebookCommon.js';
 import { IWorkspaceSymbol } from '../../../search/common/search.js';
 import { IChatRequestVariableEntry } from '../attachments/chatVariableEntries.js';
+import type { StudioPeerSessions } from '../attachments/studioSessionExcerpt.js';
 import { IChatRequestVariableValue } from '../attachments/chatVariables.js';
 import { ReadonlyChatSessionOptionsMap } from '../chatSessionsService.js';
 import { ChatAgentLocation, ChatModeKind } from '../constants.js';
 import { IChatEditingSession } from '../editing/chatEditingService.js';
 import { IChatModel, IChatRequestModeInfo, IChatRequestModel, IChatRequestVariableData, IChatResponseModel, IExportableChatData, ISerializableChatData } from '../model/chatModel.js';
 import type { IChatModelReferenceDebugSnapshot } from '../model/chatModelStore.js';
-import { IChatAgentCommand, IChatAgentData, IChatAgentResult, UserSelectedTools } from '../participants/chatAgents.js';
+import { IChatAgentCommand, IChatAgentData, type IChatAgentRequest, IChatAgentResult, UserSelectedTools } from '../participants/chatAgents.js';
 import { HookTypeValue } from '../promptSyntax/hookTypes.js';
 import { IParsedChatRequest } from '../requestParser/chatParserTypes.js';
 import { IChatParserContext } from '../requestParser/chatRequestParser.js';
@@ -66,6 +67,8 @@ export interface IChatResponseErrorDetails {
 	 * logged as a `chatAgentError` telemetry event.
 	 */
 	isExpectedError?: boolean;
+	/** Offer the original composer contents again if a user submission failed before any work began. */
+	restoreInput?: boolean;
 	level?: ChatErrorLevel;
 	confirmationButtons?: IChatResponseErrorDetailsConfirmationButton[];
 	code?: string;
@@ -178,6 +181,14 @@ export interface IChatMarkdownContent {
 	kind: 'markdownContent';
 	content: IMarkdownString;
 	inlineReferences?: Record<string, IChatContentInlineReference>;
+	/** Local to this response. Never merge separate model replies into a retractable preview. */
+	readonly markdownStreamId?: number;
+}
+
+/** Transient progress, consumed by the response model and never stored as a response part. */
+export interface IChatDiscardStreamingMarkdown {
+	readonly kind: 'discardStreamingMarkdown';
+	readonly markdownStreamId: number;
 }
 
 export interface IChatTreeData {
@@ -185,6 +196,8 @@ export interface IChatTreeData {
 	kind: 'treeData';
 }
 export interface IMultiDiffResource {
+	/** Net action reported by the local AI Studio agent. Older transcripts lack reliable line totals. */
+	studioChange?: 'created' | 'modified' | 'deleted';
 	originalUri?: URI;
 	modifiedUri?: URI;
 	goToFileUri?: URI;
@@ -193,6 +206,8 @@ export interface IMultiDiffResource {
 }
 
 export interface IChatMultiDiffInnerData {
+	/** The single local summary of this turn, including any detached agent edits. */
+	studioTurnSummary?: true;
 	title: string;
 	resources: IMultiDiffResource[];
 }
@@ -1160,6 +1175,7 @@ export class ChatMcpServersStarting implements IChatMcpServersStarting {
 
 export type IChatProgress =
 	| IChatMarkdownContent
+	| IChatDiscardStreamingMarkdown
 	| IChatAgentMarkdownContentWithVulnerability
 	| IChatUsage
 	| IChatTreeData
@@ -1510,6 +1526,11 @@ export const enum ChatRequestQueueKind {
 }
 
 export interface IChatSendRequestOptions {
+	studioSlash?: IChatAgentRequest['studioSlash'];
+	studioTeamSubmission?: IChatAgentRequest['studioTeamSubmission'];
+	studioReplayProvider?: IChatAgentRequest['studioReplayProvider'];
+	studioRetry?: IChatAgentRequest['studioRetry'];
+	studioDelegationRetry?: IChatAgentRequest['studioDelegationRetry'];
 	modeInfo?: IChatRequestModeInfo;
 	userSelectedModelId?: string;
 	userSelectedTools?: IObservable<UserSelectedTools>;
@@ -1683,8 +1704,17 @@ export interface IChatService {
 	addCompleteRequest(sessionResource: URI, message: IParsedChatRequest | string, variableData: IChatRequestVariableData | undefined, attempt: number | undefined, response: IChatCompleteResponse): void;
 	setChatSessionTitle(sessionResource: URI, title: string): void;
 	getLocalSessionHistory(): Promise<IChatDetail[]>;
+	/** Visible chat text only, available on local Studio desktops. */
+	readonly studioPeers?: StudioPeerSessions;
+	registerStudioPeers?(provider: StudioPeerSessions): IDisposable;
 	clearAllHistoryEntries(): Promise<void>;
 	removeHistoryEntry(sessionResource: URI): Promise<void>;
+	/** A bounded local record of explicit history deletions. A missing record says nothing about availability. */
+	isLocalSessionDeleted?(sessionResource: URI): boolean;
+	/** Replace one turn's nested-source hints. These digests never grant access to a session. */
+	rememberNestedSources?(session: URI, requestId: string, sources: readonly URI[]): void;
+	/** UI hint only. An absent marker does not mean the referenced history is available. */
+	hasDeletedNestedSource?(session: URI, requestId: string): boolean;
 	getChatStorageFolder(): URI;
 	logChatIndex(): void;
 	getLiveSessionItems(): Promise<IChatDetail[]>;

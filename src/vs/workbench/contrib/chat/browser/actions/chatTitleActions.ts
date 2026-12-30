@@ -22,6 +22,8 @@ import { NOTEBOOK_IS_ACTIVE_EDITOR } from '../../../notebook/common/notebookCont
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { applyingChatEditsFailedContextKey, isChatEditingActionContext } from '../../common/editing/chatEditingService.js';
 import { ChatAgentVoteDirection, IChatService } from '../../common/chatService/chatService.js';
+import { studioReplayProvider } from '../../common/model/studioHistoryProvider.js';
+import { prepareStudioPdfReplay, studioPdfReplayUnavailable } from '../../common/model/studioPdfReplay.js';
 import { isResponseVM } from '../../common/model/chatViewModel.js';
 import { ChatModeKind } from '../../common/constants.js';
 import { IChatAccessibilityService, IChatWidgetService } from '../chat.js';
@@ -214,6 +216,23 @@ export function registerChatTitleActions() {
 				return;
 			}
 			const itemIndex = chatRequests?.findIndex(request => request.id === item.requestId);
+			if (itemIndex < 0) { return; }
+			const replayProvider = studioReplayProvider(chatRequests[itemIndex], configurationService);
+			if (replayProvider === false) {
+				await dialogService.prompt({
+					type: 'info', custom: true,
+					message: localize('studio.retry.provider', '请切回原模型提供方后重试。'),
+					detail: localize('studio.retry.providerDetail', '已保留原回复和文件变更，本次没有发送。'),
+					cancelButton: localize('studio.retry.close', '关闭'),
+				});
+				return;
+			}
+			const pdf = replayProvider && prepareStudioPdfReplay(accessor, chatRequests[itemIndex]);
+			if (pdf && !await pdf) {
+				await dialogService.prompt({ type: 'info', custom: true, message: studioPdfReplayUnavailable, cancelButton: localize('studio.retry.close', '关闭') });
+				return;
+			}
+			if (pdf && chatModel?.getRequests()[itemIndex]?.id !== item.requestId) { return; }
 			const widget = chatWidgetService.getWidgetBySessionResource(item.sessionResource);
 			const mode = widget?.input.currentModeKind;
 			if (chatModel && (mode === ChatModeKind.Edit || mode === ChatModeKind.Agent)) {

@@ -1,0 +1,168 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.studio-navigation-v2 .studio-nav-primary:has(.studio-worktree-button) {
+	flex-direction: row;
+	align-items: center;
+	gap: 4px;
+}
+.studio-navigation-v2 .studio-worktree-button {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	min-width: var(--studio-control-size);
+	min-height: var(--studio-control-size);
+	padding: 4px 6px;
+	border-radius: var(--studio-row-radius);
+	color: var(--studio-nav-muted);
+}
+.studio-navigation-v2 .studio-worktree-button:not(.studio-worktree-current) > span:not(.codicon) { display: none; }
+.studio-navigation-v2 .studio-worktree-current {
+	font-size: var(--studio-caption-size);
+	font-weight: 500;
+	color: var(--studio-tint);
+}
+.studio-navigation-v2 .studio-worktree-current > .codicon { color: inherit; }
+@container (max-width: 215px) {
+	.studio-navigation-v2 .studio-nav-primary:has(.studio-worktree-current) { flex-direction: column; align-items: stretch; }
+	.studio-navigation-v2 .studio-worktree-current { justify-content: start; padding-inline: 8px; }
+}
+
+.monaco-workbench dialog.studio-worktree-dialog {
+	box-sizing: border-box;
+	width: min(488px, 100vw - 32px);
+	max-height: calc(100vh - 32px);
+	overflow: auto;
+	overscroll-behavior: contain;
+	padding: 0 22px;
+	color: var(--studio-ink);
+	background: var(--studio-canvas);
+	border: 1px solid var(--vscode-contrastBorder, var(--studio-hairline));
+	border-radius: 18px;
+	box-shadow: 0 14px 44px var(--vscode-widget-shadow);
+	font: inherit;
+	font-size: var(--studio-body-size);
+	line-height: 20px;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+.studio-worktree-dialog::backdrop { background: rgb(0 0 0 / 26%); }
+.studio-worktree-dialog [hidden] { display: none; }
+.studio-worktree-dialog :is(header, footer, button) {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+}
+.studio-worktree-dialog :is(header, footer) {
+	position: sticky;
+	background: var(--studio-canvas);
+	padding-block: 14px;
+	z-index: 1;
+}
+.studio-worktree-dialog header { top: 0; }
+.studio-worktree-dialog header > .codicon { color: var(--studio-tint); font-size: 19px; }
+.studio-worktree-dialog h2 {
+	flex: 1;
+	margin: 0;
+	font-size: 18px;
+	font-weight: 600;
+	line-height: 24px;
+}
+.studio-worktree-dialog button {
+	box-sizing: border-box;
+	min-width: 0;
+	min-height: var(--studio-control-size);
+	border-radius: var(--studio-row-radius);
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+.studio-worktree-dialog button:enabled:hover { background: var(--vscode-list-hoverBackground); }
+.studio-worktree-dialog button:disabled { color: var(--studio-secondary); cursor: default; }
+.studio-worktree-dialog button:focus-visible { outline: 2px solid var(--studio-focus); outline-offset: -2px; }
+.studio-worktree-dialog .studio-worktree-close {
+	justify-content: center;
+	width: var(--studio-control-size);
+	margin-inline-end: -6px;
+	color: var(--studio-secondary);
+}
+.studio-worktree-dialog :is(.studio-worktree-source, .studio-worktree-reopen) {
+	width: 100%;
+	padding: 6px 10px;
+	scroll-margin-block: 60px;
+}
+.studio-worktree-dialog .studio-worktree-source[aria-pressed=true] {
+	background: var(--studio-selected);
+	color: var(--studio-selected-ink);
+}
+.studio-worktree-source[aria-pressed=false] .codicon-check { visibility: hidden; }
+.studio-worktree-source > bdi, .studio-worktree-source small, .studio-worktree-reopen > bdi {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.studio-worktree-source > bdi { max-width: 44%; font-weight: 500; }
+.studio-worktree-source small, .studio-worktree-reopen > bdi {
+	flex: 1;
+	direction: rtl;
+	text-align: left;
+}
+.studio-worktree-source small { font-size: var(--studio-caption-size); color: var(--studio-secondary); }
+.studio-worktree-source[aria-pressed=true] small { color: inherit; }
+.studio-worktree-dialog :is(.codicon, .studio-worktree-reopen span) { flex: none; }
+.studio-worktree-reopen span:not(.codicon) { color: var(--studio-tint); font-weight: 500; }
+.studio-worktree-dialog h3 { margin: 0 0 4px; font-size: inherit; font-weight: 600; }
+.studio-worktree-location {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 8px 16px;
+	margin: 0;
+	padding: 13px 15px;
+	border-radius: 12px;
+	background: color-mix(in srgb, var(--studio-ink) 5%, var(--studio-canvas));
+	outline: 1px solid var(--vscode-contrastBorder, transparent);
+}
+.studio-worktree-sources:not(:empty) + .studio-worktree-preview:not(:empty) { margin-top: 10px; }
+.studio-worktree-location dt { color: var(--studio-secondary); }
+.studio-worktree-location dd { margin: 0; white-space: pre-wrap; unicode-bidi: isolate; }
+.studio-worktree-commit { font-family: var(--monaco-monospace-font); }
+.studio-worktree-dialog p { margin: 10px 0 0; }
+.studio-worktree-dialog .studio-worktree-counts {
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+}
+.studio-worktree-dialog .studio-worktree-notice {
+	margin: 10px 0 14px;
+	color: var(--studio-secondary);
+	font-size: var(--studio-caption-size);
+}
+.studio-worktree-dialog .studio-worktree-preview:empty + .studio-worktree-notice { font-size: inherit; color: var(--studio-ink); }
+.studio-worktree-dialog footer {
+	bottom: 0;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	border-top: 1px solid var(--studio-hairline);
+}
+.studio-worktree-dialog footer button { justify-content: center; padding: 5px 14px; font-weight: 500; }
+.studio-worktree-dialog .studio-worktree-refresh { color: var(--studio-tint); }
+.studio-worktree-dialog .studio-worktree-create { background: var(--studio-panel); }
+.studio-worktree-dialog .studio-worktree-create:enabled {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+.studio-worktree-dialog .studio-worktree-create:enabled:hover { background: var(--vscode-button-hoverBackground); }
+.studio-worktree-dialog .studio-worktree-create:focus-visible { outline-offset: 2px; }
+@media (max-width: 440px), (max-height: 500px) {
+	.monaco-workbench dialog.studio-worktree-dialog { padding-inline: 15px; max-height: calc(100vh - 20px); }
+	.studio-worktree-dialog :is(header, footer) { padding-block: 9px; }
+	.studio-worktree-location { gap: 4px 10px; padding: 10px; }
+	.studio-worktree-dialog p { margin-top: 6px; }
+}

@@ -29,7 +29,7 @@ import { ChatAgentService, IChatAgentService } from '../../../common/participant
 import { ChatModel, ChatRequestModel, ChatResponseResource, IChatRequestModeInfo, IExportableChatData, ISerializableChatData1, ISerializableChatData2, ISerializableChatData3, isExportableSessionData, isSerializableSessionData, normalizeSerializableChatData, Response } from '../../../common/model/chatModel.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { ChatRequestTextPart } from '../../../common/requestParser/chatParserTypes.js';
-import { ChatRequestQueueKind, IChatService, IChatTerminalToolInvocationData, IChatToolInvocation, ResponseModelState } from '../../../common/chatService/chatService.js';
+import { ChatMultiDiffData, ChatRequestQueueKind, IChatService, IChatTerminalToolInvocationData, IChatToolInvocation, ResponseModelState } from '../../../common/chatService/chatService.js';
 import { ToolDataSource } from '../../../common/tools/languageModelToolsService.js';
 import { ChatAgentLocation, ChatModeKind } from '../../../common/constants.js';
 import { MockChatService } from '../chatService/mockChatService.js';
@@ -347,6 +347,22 @@ suite('ChatModel', () => {
 
 suite('Response', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('late background edits replace the Studio turn summary without affecting other diffs', () => {
+		const response = store.add(new Response([]));
+		const other = new ChatMultiDiffData({ multiDiffData: { title: 'comparison', resources: [] } });
+		const summary = (...names: string[]) => new ChatMultiDiffData({
+			multiDiffData: { title: 'turn', studioTurnSummary: true, resources: names.map(name => ({ modifiedUri: URI.file(name) })) }
+		});
+		const combined = summary('/a.md', '/b.md');
+		response.updateContent(other);
+		response.updateContent(summary('/a.md'));
+		response.updateContent(combined);
+		response.updateContent(combined);
+		assert.deepStrictEqual(response.value, [other, combined]);
+		response.updateContent(summary());
+		assert.deepStrictEqual(response.value, [other]);
+	});
 
 	test('mergeable markdown', async () => {
 		const response = store.add(new Response([]));
@@ -808,44 +824,46 @@ suite('Response', () => {
 		assert.ok(!responseString.includes('python -c "print(1)"'));
 	});
 
-	test('response stringification uses terminal presentation override for result details', () => {
-		const response = store.add(new Response([]));
-		const sandboxWrappedCommand = `ELECTRON_RUN_AS_NODE=1 TMPDIR="/tmp/vscode" CLAUDE_TMPDIR="/tmp/vscode" "Code - Insiders" "sandbox-runtime" --settings "/tmp/settings.json" -c 'python -c "print(1)"'`;
-		const toolSpecificData: IChatTerminalToolInvocationData = {
-			kind: 'terminal',
-			language: 'python',
-			commandLine: {
-				original: 'python -c "print(1)"',
-				toolEdited: sandboxWrappedCommand,
-				forDisplay: 'python -c "print(1)"',
-				isSandboxWrapped: true,
-			},
-			presentationOverrides: {
-				commandLine: 'print(1)',
+	for (const isError of [false, true]) {
+		test(`terminal presentation overrides redact result details on ${isError ? 'failure' : 'success'}`, () => {
+			const response = store.add(new Response([]));
+			const sandboxWrappedCommand = `ELECTRON_RUN_AS_NODE=1 TMPDIR="/tmp/vscode" CLAUDE_TMPDIR="/tmp/vscode" "Code - Insiders" "sandbox-runtime" --settings "/tmp/settings.json" -c 'python -c "print(1)"'`;
+			const toolSpecificData: IChatTerminalToolInvocationData = {
+				kind: 'terminal',
 				language: 'python',
-			},
-		};
+				commandLine: {
+					original: 'python -c "print(1)"',
+					toolEdited: sandboxWrappedCommand,
+					forDisplay: 'python -c "print(1)"',
+					isSandboxWrapped: true,
+				},
+				presentationOverrides: {
+					commandLine: 'print(1)',
+					language: 'python',
+				},
+			};
 
-		response.updateContent({
-			kind: 'externalToolInvocationUpdate',
-			toolCallId: 'tool-call-result-details',
-			toolName: 'run_in_terminal',
-			isComplete: true,
-			pastTenseMessage: 'Ran python command',
-			toolSpecificData,
-			resultDetails: {
-				input: sandboxWrappedCommand,
-				output: [{ type: 'embed', isText: true, value: '1' }],
-				isError: true,
-			},
+			response.updateContent({
+				kind: 'externalToolInvocationUpdate',
+				toolCallId: 'tool-call-result-details',
+				toolName: 'run_in_terminal',
+				isComplete: true,
+				pastTenseMessage: 'Ran python command',
+				toolSpecificData,
+				resultDetails: {
+					input: sandboxWrappedCommand,
+					output: [{ type: 'embed', isText: true, value: '1' }],
+					isError,
+				},
+			});
+
+			const responseString = response.toString();
+			assert.strictEqual(responseString, `Ran terminal command: print(1)\n${isError ? 'Failed' : 'Completed'} with input: print(1)`);
+			assert.ok(!responseString.includes('sandbox-runtime'));
+			assert.ok(!responseString.includes('ELECTRON_RUN_AS_NODE=1'));
+			assert.ok(!responseString.includes('python -c "print(1)"'));
 		});
-
-		const responseString = response.toString();
-		assert.strictEqual(responseString, 'Ran terminal command: print(1)\nCompleted with input: print(1)');
-		assert.ok(!responseString.includes('sandbox-runtime'));
-		assert.ok(!responseString.includes('ELECTRON_RUN_AS_NODE=1'));
-		assert.ok(!responseString.includes('python -c "print(1)"'));
-	});
+	}
 
 	test('getFinalResponse returns last contiguous markdown after tool call', () => {
 		const response = store.add(new Response([]));

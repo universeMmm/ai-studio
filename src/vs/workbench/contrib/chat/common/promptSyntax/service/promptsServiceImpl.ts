@@ -447,7 +447,8 @@ export class PromptsService extends Disposable implements IPromptsService {
 				const description = parsedPromptFile?.header?.description ?? promptPath.description;
 				const argumentHint = parsedPromptFile?.header?.argumentHint;
 				const userInvocable = parsedPromptFile?.header?.userInvocable;
-				return { status: 'loaded', promptPath: this.withPromptPathMetadata(promptPath, name, description), argumentHint, userInvocable } satisfies ISlashCommandDiscoveryResult;
+				const disableModelInvocation = promptPath.type === PromptsType.skill && parsedPromptFile.header?.disableModelInvocation;
+				return { status: 'loaded', promptPath: this.withPromptPathMetadata(promptPath, name, description), argumentHint, userInvocable, ...(disableModelInvocation ? { disableModelInvocation } : {}) } satisfies ISlashCommandDiscoveryResult;
 			} catch (e) {
 				this.logger.error(`[computeSlashCommandDiscoveryInfo] Failed to parse prompt file for slash command: ${promptPath.uri}`, e instanceof Error ? e.message : String(e));
 				return { status: 'skipped', skipReason: 'parse-error', errorMessage: e instanceof Error ? e.message : String(e), promptPath } satisfies ISlashCommandDiscoveryResult;
@@ -475,7 +476,7 @@ export class PromptsService extends Disposable implements IPromptsService {
 
 		for (const file of discoveryInfo.files) {
 			if (file.status === 'loaded') {
-				result.push(this.asChatPromptSlashCommand(file.argumentHint, file.userInvocable, file.promptPath));
+				result.push(this.asChatPromptSlashCommand(file.argumentHint, file.userInvocable, file.promptPath, file.disableModelInvocation));
 				seen.add(file.promptPath.uri);
 			}
 		}
@@ -509,7 +510,7 @@ export class PromptsService extends Disposable implements IPromptsService {
 		return undefined;
 	}
 
-	private asChatPromptSlashCommand(argumentHint: string | undefined, userInvocable: boolean | undefined, promptPath: IPromptPath): IChatPromptSlashCommand {
+	private asChatPromptSlashCommand(argumentHint: string | undefined, userInvocable: boolean | undefined, promptPath: IPromptPath, disableModelInvocation?: boolean): IChatPromptSlashCommand {
 		let name = promptPath.name ?? getCleanPromptName(promptPath.uri);
 		name = name.replace(/[^\p{L}\d_\-\.:]+/gu, '-'); // replace spaces with dashes
 		return {
@@ -523,6 +524,7 @@ export class PromptsService extends Disposable implements IPromptsService {
 			description: promptPath.description,
 			argumentHint: argumentHint,
 			userInvocable: userInvocable ?? true,
+			...(disableModelInvocation ? { disableModelInvocation } : {}),
 			sessionTypes: promptPath.sessionTypes,
 		};
 	}

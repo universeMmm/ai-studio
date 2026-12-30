@@ -19,8 +19,11 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { captureStudioDraft, checkStudioSlash, needsSlashCheck, rememberStudioSlash } from '../widget/studioSlashCommands.js';
+import { holdTeamEditSubmission } from '../widget/studioTeamSubmission.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
@@ -30,6 +33,9 @@ import { chatVariableLeader } from '../../common/requestParser/chatParserTypes.j
 import { ChatStopCancellationNoopClassification, ChatStopCancellationNoopEvent, ChatStopCancellationNoopEventName, IChatService } from '../../common/chatService/chatService.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind } from '../../common/constants.js';
 import { ILanguageModelChatMetadata } from '../../common/languageModels.js';
+import { ILanguageModelsConfigurationService } from '../../common/languageModelsConfiguration.js';
+import { isStudioTeamDraft } from '../../common/chatService/studioTeamRoute.js';
+import { studioTeamMode } from '../../common/studioTeamMode.js';
 import { ILanguageModelToolsService } from '../../common/tools/languageModelToolsService.js';
 import { isInClaudeAgentsFolder } from '../../common/promptSyntax/config/promptFileLocations.js';
 import { IChatSessionsService, localChatSessionType } from '../../common/chatSessionsService.js';
@@ -60,10 +66,16 @@ abstract class SubmitAction extends Action2 {
 		// Check if there's a pending delegation target
 		const pendingDelegationTarget = widget?.input.pendingDelegationTarget;
 		if (pendingDelegationTarget && pendingDelegationTarget !== AgentSessionProviders.Local) {
+			if (studioTeamMode(accessor).read(widget.viewModel?.sessionResource).enabled
+				|| isStudioTeamDraft(context?.inputValue ?? widget.getInput(), () => accessor.get(ILanguageModelsConfigurationService).getLanguageModelsProviderGroups())) {
+				accessor.get(INotificationService).info(localize('studio.team.noHandoff', '模型任务只能在本地对话中发送，请先取消远程委派。'));
+				return;
+			}
 			return await this.handleDelegation(accessor, widget, pendingDelegationTarget);
 		}
 
 		if (widget?.viewModel?.editing) {
+			const instantiation = accessor.get(IInstantiationService);
 			const configurationService = accessor.get(IConfigurationService);
 			const dialogService = accessor.get(IDialogService);
 			const chatService = accessor.get(IChatService);
@@ -104,56 +116,73 @@ abstract class SubmitAction extends Action2 {
 					}
 				}
 
-				const confirmation = shouldPrompt
-					? await dialogService.confirm({
-						title: editsToUndo === 1
-							? localize('chat.removeLast.confirmation.title', "Do you want to undo your last edit?")
-							: localize('chat.remove.confirmation.title', "Do you want to undo {0} edits?", editsToUndo),
-						message: message,
-						primaryButton: localize('chat.remove.confirmation.primaryButton', "Yes"),
-						checkbox: { label: localize('chat.remove.confirmation.checkbox', "Don't ask again"), checked: false },
-						type: 'info'
-					})
-					: { confirmed: true };
+				const teamEdit = !context?.inputValue ? holdTeamEditSubmission(widget, accessor) : undefined;
+				const currentEdit = () => !teamEdit || teamEdit.current() && chatModel.editingSession === session && itemIndex >= 0
+					&& chatRequests.length === itemIndex + requestsToRemove.length
+					&& requestsToRemove.every((item, i) => chatRequests[itemIndex + i] === item);
+				try {
+					if (!currentEdit()) { return; }
+					const confirmation = shouldPrompt
+						? await dialogService.confirm({
+							title: editsToUndo === 1
+								? localize('chat.removeLast.confirmation.title', "Do you want to undo your last edit?")
+								: localize('chat.remove.confirmation.title', "Do you want to undo {0} edits?", editsToUndo),
+							message: message,
+							primaryButton: localize('chat.remove.confirmation.primaryButton', "Yes"),
+							checkbox: { label: localize('chat.remove.confirmation.checkbox', "Don't ask again"), checked: false },
+							type: 'info'
+						})
+						: { confirmed: true };
 
-				type EditUndoEvent = {
-					editRequestType: string;
-					outcome: 'cancelled' | 'applied';
-					editsUndoCount: number;
-				};
+					type EditUndoEvent = {
+						editRequestType: string;
+						outcome: 'cancelled' | 'applied';
+						editsUndoCount: number;
+					};
 
-				type EditUndoEventClassification = {
-					owner: 'justschen';
-					comment: 'Event used to gain insights into when there are pending changes to undo, and whether edited requests are applied or cancelled.';
-					editRequestType: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Current entry point for editing a request.' };
-					outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the edit was cancelled or applied.' };
-					editsUndoCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Number of edits that would be undone.'; 'isMeasurement': true };
-				};
+					type EditUndoEventClassification = {
+						owner: 'justschen';
+						comment: 'Event used to gain insights into when there are pending changes to undo, and whether edited requests are applied or cancelled.';
+						editRequestType: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Current entry point for editing a request.' };
+						outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the edit was cancelled or applied.' };
+						editsUndoCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Number of edits that would be undone.'; 'isMeasurement': true };
+					};
 
-				if (!confirmation.confirmed) {
-					telemetryService.publicLog2<EditUndoEvent, EditUndoEventClassification>('chat.undoEditsConfirmation', {
-						editRequestType: configurationService.getValue<string>('chat.editRequests'),
-						outcome: 'cancelled',
-						editsUndoCount: editsToUndo
-					});
-					return;
-				} else if (editsToUndo > 0) {
-					telemetryService.publicLog2<EditUndoEvent, EditUndoEventClassification>('chat.undoEditsConfirmation', {
-						editRequestType: configurationService.getValue<string>('chat.editRequests'),
-						outcome: 'applied',
-						editsUndoCount: editsToUndo
-					});
+					if (!confirmation.confirmed) {
+						telemetryService.publicLog2<EditUndoEvent, EditUndoEventClassification>('chat.undoEditsConfirmation', {
+							editRequestType: configurationService.getValue<string>('chat.editRequests'),
+							outcome: 'cancelled',
+							editsUndoCount: editsToUndo
+						});
+						return;
+					} else if (editsToUndo > 0) {
+						telemetryService.publicLog2<EditUndoEvent, EditUndoEventClassification>('chat.undoEditsConfirmation', {
+							editRequestType: configurationService.getValue<string>('chat.editRequests'),
+							outcome: 'applied',
+							editsUndoCount: editsToUndo
+						});
+					}
+
+					if (confirmation.checkboxChecked) {
+						await configurationService.updateValue('chat.editing.confirmEditRequestRemoval', false);
+					}
+
+					if (!currentEdit()) { return; }
+					if (!context?.inputValue && !teamEdit && needsSlashCheck(widget) && await instantiation.invokeFunction(checkStudioSlash, widget) === false) { return; }
+
+					// Restore the snapshot to what it was before the request(s) that we deleted
+					const snapshotRequestId = chatRequests[itemIndex].id;
+					await session.restoreSnapshot(snapshotRequestId, undefined);
+					if (teamEdit) {
+						if (currentEdit()) { teamEdit.submit(); }
+						return;
+					}
+				} finally {
+					teamEdit?.dispose();
 				}
-
-				if (confirmation.checkboxChecked) {
-					await configurationService.updateValue('chat.editing.confirmEditRequestRemoval', false);
-				}
-
-				// Restore the snapshot to what it was before the request(s) that we deleted
-				const snapshotRequestId = chatRequests[itemIndex].id;
-				await session.restoreSnapshot(snapshotRequestId, undefined);
 			}
 		} else if (widget?.viewModel?.model.checkpoint) {
+			if (!context?.inputValue && needsSlashCheck(widget) && await accessor.get(IInstantiationService).invokeFunction(checkStudioSlash, widget) === false) { return; }
 			widget.viewModel.model.setCheckpoint(undefined);
 		}
 		widget?.acceptInput(context?.inputValue);
@@ -912,6 +941,9 @@ class SendToNewChatAction extends Action2 {
 		}
 
 		const inputBeforeClear = widget.getInput();
+		const draft = needsSlashCheck(widget) ? captureStudioDraft(widget) : undefined;
+		const selection = draft ? await accessor.get(IInstantiationService).invokeFunction(checkStudioSlash, widget) : undefined;
+		if (selection === false || draft && !draft()) { return; }
 
 		// Cancel any in-progress request before clearing
 		if (widget.viewModel) {
@@ -925,10 +957,17 @@ class SendToNewChatAction extends Action2 {
 		}
 
 		// Clear the input from the current session before creating a new one
+		if (draft && !draft()) { return; }
 		widget.setInput('');
 
 		await clearChatSessionPreservingType(widget, viewsService);
 
+		if (selection) {
+			widget.setInput(inputBeforeClear);
+			rememberStudioSlash(widget, selection);
+			await widget.acceptInput();
+			return;
+		}
 		widget.acceptInput(inputBeforeClear, { storeToHistory: true });
 	}
 }

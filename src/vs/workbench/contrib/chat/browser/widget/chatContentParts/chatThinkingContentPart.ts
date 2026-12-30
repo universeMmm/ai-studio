@@ -9,7 +9,7 @@ import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollba
 import { ScrollbarVisibility } from '../../../../../../base/common/scrollable.js';
 import { IChatExternalEdit, IChatMarkdownContent, IChatTerminalToolInvocationData, IChatThinkingPart, IChatToolInvocation, IChatToolInvocationSerialized } from '../../../common/chatService/chatService.js';
 import { IChatContentPartRenderContext, IChatContentPart } from './chatContentParts.js';
-import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
+import { IChatRendererContent, isResponseVM } from '../../../common/model/chatViewModel.js';
 import { ChatConfiguration, ThinkingDisplayMode } from '../../../common/constants.js';
 import { ChatTreeItem } from '../../chat.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -1433,7 +1433,12 @@ ${this.hookCount > 0 ? `EXAMPLES WITH BLOCKED CONTENT (from hooks):
 	}
 
 	private setFallbackTitle(): void {
-		const finalLabel = this.appendedItemCount > 0
+		// An AI Studio group may contain rejected or skipped actions. The count
+		// describes the activity in this group, never the number of successes.
+		const studio = isResponseVM(this.element) && this.element.agent?.id === 'ai-studio.chat';
+		const finalLabel = studio
+			? this.appendedItemCount > 0 ? localize('studio.activity.count', '{0} 条执行记录', this.appendedItemCount) : localize('studio.activity', '执行记录')
+			: this.appendedItemCount > 0
 			? this.appendedItemCount === 1
 				? localize('chat.thinking.finished.withStepsSingular', 'Finished with 1 step')
 				: localize('chat.thinking.finished.withStepsPlural', 'Finished with {0} steps', this.appendedItemCount)

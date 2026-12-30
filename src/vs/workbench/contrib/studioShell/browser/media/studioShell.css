@@ -3,6 +3,38 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+/* Studio-only tokens. Resolve native theme values here, before a nested editor
+ * or toolbar overrides its own input, icon and button colors. */
+.monaco-workbench {
+	--studio-canvas: var(--vscode-editor-background);
+	--studio-ink: var(--vscode-editor-foreground);
+	--studio-secondary: color-mix(in srgb, var(--studio-ink) 72%, var(--studio-canvas));
+	--studio-secondary-on-tint: color-mix(in srgb, var(--studio-ink) 28%, var(--studio-secondary));
+	--studio-panel: var(--vscode-sideBar-background);
+	--studio-hairline: var(--vscode-contrastBorder, color-mix(in srgb, var(--studio-ink) 13%, var(--studio-canvas)));
+	--studio-focus: var(--vscode-focusBorder);
+	--studio-tint: var(--vscode-textLink-foreground, var(--studio-focus));
+	--studio-selected: color-mix(in srgb, var(--studio-tint) 12%, var(--studio-panel));
+	--studio-selected-ink: color-mix(in srgb, var(--studio-tint) 68%, var(--studio-ink));
+	--studio-keyboard-focus: color-mix(in srgb, var(--studio-tint) 75%, var(--studio-focus));
+	--studio-primary: var(--studio-tint);
+	--studio-on-primary: var(--studio-canvas);
+	--studio-primary-hover: color-mix(in srgb, var(--studio-primary) 84%, var(--studio-ink));
+	--studio-row-radius: 8px;
+	--studio-control-size: 32px;
+	--studio-body-size: 13px;
+	--studio-caption-size: 12px;
+}
+.monaco-workbench:is(.hc-black, .hc-light) {
+	--studio-selected: var(--vscode-list-activeSelectionBackground);
+	--studio-selected-ink: var(--vscode-list-activeSelectionForeground);
+	--studio-secondary: var(--studio-ink);
+	--studio-keyboard-focus: var(--studio-focus);
+	--studio-primary: var(--vscode-button-background);
+	--studio-on-primary: var(--vscode-button-foreground);
+	--studio-primary-hover: var(--vscode-button-hoverBackground);
+}
+
 /* Desktop navigation remains native to the workbench, including its drag region. */
 .studio-desktop.studio-light { color-scheme: light; }
 .studio-desktop.studio-dark { color-scheme: dark; }
@@ -190,6 +222,7 @@
 .studio-desktop .studio-window-button:disabled { color: var(--vscode-disabledForeground); cursor: default; opacity: .65; }
 .studio-desktop .studio-window-button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .monaco-workbench.studio-basic .studio-home {
+	flex-shrink: 0;
 	justify-content: center;
 	width: 28px;
 	height: 28px;
@@ -201,8 +234,17 @@
 .monaco-workbench.studio-basic .studio-home .studio-wordmark { display: none; }
 .monaco-workbench.studio-basic .studio-home .studio-home-icon { display: block; font-size: 16px; }
 .monaco-workbench.studio-basic .part.titlebar { border-bottom: 0; }
+.monaco-workbench.studio-basic:not(.hc-black, .hc-light) .part.titlebar > .titlebar-container {
+	background: color-mix(in srgb, var(--studio-canvas) 68%, var(--vscode-titleBar-activeBackground));
+	box-shadow: inset 0 -1px var(--studio-hairline);
+}
+.monaco-workbench.studio-basic .studio-window-button[aria-pressed=true] {
+	color: var(--studio-selected-ink);
+	background: var(--studio-selected);
+}
 .monaco-workbench.studio-desktop.studio-basic .part.titlebar > .titlebar-container > .titlebar-left {
 	width: max(220px, var(--studio-sidebar-width, 340px));
+	min-width: 0;
 	flex: 0 0 max(220px, var(--studio-sidebar-width, 340px));
 	box-sizing: border-box;
 	justify-content: flex-start;
@@ -214,7 +256,7 @@
 	flex: 1;
 	justify-content: flex-start;
 	margin: 0;
-	padding: 0 14px;
+	padding: 0 16px;
 	box-sizing: border-box;
 }
 .monaco-workbench.studio-desktop.studio-basic .part.titlebar > .titlebar-container > .titlebar-right {
@@ -227,15 +269,18 @@
 	display: flex;
 	align-items: center;
 	justify-content: flex-start;
-	gap: 10px;
+	gap: 8px;
 	min-width: 0;
 	margin: 0;
-	font-size: 13px;
+	font-size: var(--studio-body-size);
 	font-weight: 500;
 	color: var(--vscode-titleBar-activeForeground);
 }
 .monaco-workbench.studio-basic .studio-title-icon { flex: 0 0 auto; font-size: 15px; opacity: .85; }
-.monaco-workbench.studio-basic .studio-title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.monaco-workbench.studio-basic .studio-title-divider { flex-shrink: 0; font-size: 12px; opacity: .65; }
+.monaco-workbench.studio-basic .studio-title-project { max-width: 46%; font-weight: 400; color: var(--studio-secondary); }
+.monaco-workbench.studio-basic .studio-title-text { font-weight: 600; }
+.monaco-workbench.studio-basic :is(.studio-title-project, .studio-title-text) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .monaco-workbench.studio-basic .studio-title-dirty { font-size: 9px; flex-shrink: 0; }
 .monaco-workbench.studio-basic .studio-settings-button { width: 28px; padding: 0; }
 .monaco-workbench.studio-basic .studio-settings-label { display: none; }
@@ -257,11 +302,57 @@
 	outline: none;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 759px) {
 	.monaco-workbench.studio-desktop.studio-basic .part.titlebar > .titlebar-container > .titlebar-left {
 		width: 208px;
 		flex-basis: 208px;
 	}
 	.monaco-workbench.studio-desktop.studio-basic .part.titlebar > .titlebar-container > .titlebar-center { padding-inline: 8px; }
 	.monaco-workbench.studio-basic .studio-review-label { display: none; }
+	/* The desktop menu bar has its own accessible overflow button. Give
+	 * that control a bounded slot so the full menu can never displace the
+	 * editor title, Studio actions or native window controls at high zoom. */
+	.monaco-workbench.studio-desktop.studio-basic .part.titlebar > .titlebar-container > .titlebar-left > .menubar {
+		box-sizing: border-box;
+		width: 28px;
+		min-width: 28px;
+		flex: 0 0 28px;
+		padding-inline: 0;
+	}
+	.monaco-workbench.studio-basic .part.titlebar .menubar .toolbar-toggle-more {
+		padding-inline: 3px;
+	}
+}
+
+/* Use the intrinsic width of the navigation group at high zoom. The system
+ * inset is part of that width and must never be scaled a second time. */
+@media (max-width: 520px) {
+	.monaco-workbench.studio-desktop.studio-basic .part.titlebar > .titlebar-container > .titlebar-left {
+		width: max-content;
+		flex-basis: max-content;
+	}
+	.monaco-workbench.studio-desktop.studio-basic .part.titlebar > .titlebar-container > .titlebar-center { padding-inline: 4px; }
+	.monaco-workbench.studio-desktop.studio-basic .part.titlebar > .titlebar-container > .titlebar-center > .window-title { gap: 4px; }
+	.monaco-workbench.studio-desktop.studio-basic .part.titlebar > .titlebar-container > .titlebar-right { padding-inline: 0 4px; }
+	.monaco-workbench.studio-basic .studio-title-icon { display: none; }
+	.monaco-workbench.studio-basic .part.titlebar > .titlebar-container > .titlebar-left > .window-appicon { display: none; }
+	.monaco-workbench.studio-basic .studio-title-project { max-width: max(0px, min(46%, 100% - 60px)); }
+	.monaco-workbench.studio-basic:not(.mac) .studio-title-project { max-width: min(46%, max(14px, 100% - 56px)); }
+	.monaco-workbench.studio-basic .studio-review { width: 28px; justify-content: center; padding: 0; margin-inline: 0; }
+}
+@media (max-width: 370px) {
+	.monaco-workbench.studio-basic :is(.studio-title-project, .studio-title-divider) { display: none; }
+	/* At 200% keep the system inset and all seven hit targets. Reclaim
+	 * space from the gaps before truncating the conversation title. */
+	.monaco-workbench.studio-basic .studio-window-navigation,
+	.monaco-workbench.studio-basic .studio-theme-switch { gap: 0; margin-inline: 0; }
+	.monaco-workbench.studio-basic .studio-home { margin-left: 0; }
+	.monaco-workbench.studio-desktop.studio-basic .part.titlebar > .titlebar-container > .titlebar-right { padding-right: 2px; }
+	.monaco-workbench.studio-desktop.studio-basic .part.titlebar > .titlebar-container > .titlebar-center { padding-inline: 2px; }
+	.monaco-workbench.studio-desktop.studio-basic:not(.mac) .part.titlebar > .titlebar-container > :is(.titlebar-center, .titlebar-right) {
+		padding-inline: 0;
+	}
+}
+@media (max-width: 299px) {
+	.monaco-workbench.studio-basic :is(.studio-window-button, .studio-home, .studio-theme-button, .studio-settings-button, .studio-review) { width: 25px; }
 }

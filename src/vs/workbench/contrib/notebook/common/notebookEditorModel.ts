@@ -303,17 +303,24 @@ export class NotebookFileWorkingCopyModel extends Disposable implements IStoredF
 	}
 
 	async update(stream: VSBufferReadableStream, token: CancellationToken): Promise<void> {
+		const applyUpdate = await this.prepareUpdate(stream, token);
+		applyUpdate();
+	}
+
+	async prepareUpdate(stream: VSBufferReadableStream, token: CancellationToken): Promise<() => void> {
 		const serializer = await this.getNotebookSerializer();
 
 		const bytes = await streamToBuffer(stream);
 		const data = await serializer.dataToNotebook(bytes);
 
-		if (token.isCancellationRequested) {
-			throw new CancellationError();
-		}
+		return () => {
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
 
-		this._notebookLogService.info('WorkingCopyModel', 'Notebook content updated from file system - ' + this._notebookModel.uri.toString());
-		this._notebookModel.reset(data.cells, data.metadata, serializer.options);
+			this._notebookLogService.info('WorkingCopyModel', 'Notebook content updated from file system - ' + this._notebookModel.uri.toString());
+			this._notebookModel.reset(data.cells, data.metadata, serializer.options);
+		};
 	}
 
 	async getNotebookSerializer(): Promise<INotebookSerializer> {

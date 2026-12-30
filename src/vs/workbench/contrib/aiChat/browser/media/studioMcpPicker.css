@@ -1,0 +1,32 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) AI Studio contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Align metadata with the name after the native picker's 16px icon and 6px gap. */
+.quick-input-list .quick-input-list-rows:has(.studio-mcp-connection) .quick-input-list-label-meta {
+	margin-inline-start: 22px;
+	font-size: 0.92em;
+}
+
+.quick-input-list .studio-mcp-connection + .monaco-icon-label-container .label-name {
+	font-weight: 550;
+}
+
+.quick-input-list .studio-mcp-connection + .monaco-icon-label-container .label-description {
+	margin-inline-start: 8px;
+	font-size: 0.92em;
+}
+
+/* Keep the native high-contrast foreground and all text / focus colors. */
+.monaco-workbench:is(.vs, .vs-dark) .quick-input-list .studio-mcp-connection.codicon-check {
+	color: color-mix(in srgb, var(--vscode-testing-iconPassed) 70%, currentColor);
+}
+
+.monaco-workbench:is(.vs, .vs-dark) .quick-input-list .studio-mcp-connection.codicon-warning {
+	color: color-mix(in srgb, var(--vscode-editorWarning-foreground) 75%, currentColor);
+}
+
+.monaco-workbench:is(.vs, .vs-dark) .quick-input-list .studio-mcp-connection.codicon-sync {
+	color: color-mix(in srgb, var(--vscode-textLink-foreground) 75%, currentColor);
+}

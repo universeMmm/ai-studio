@@ -57,6 +57,8 @@ fsevents/test/**
 
 @vscode/tree-sitter-wasm/wasm/tree-sitter-*.wasm
 !@vscode/tree-sitter-wasm/wasm/tree-sitter-typescript.wasm
+!@vscode/tree-sitter-wasm/wasm/tree-sitter-tsx.wasm
+!@vscode/tree-sitter-wasm/wasm/tree-sitter-javascript.wasm
 !@vscode/tree-sitter-wasm/wasm/tree-sitter-regex.wasm
 !@vscode/tree-sitter-wasm/wasm/tree-sitter-ini.wasm
 !@vscode/tree-sitter-wasm/wasm/tree-sitter-css.wasm

@@ -211,6 +211,18 @@ suite('Workbench - MCP - ServerConnection', () => {
 		assert.strictEqual(state.message, 'Test error message');
 	});
 
+	test('stopping during startup releases all callers waiting for the same transport', async () => {
+		const connection = store.add(instantiationService.createInstance(
+			McpServerConnection, collection, serverDefinition, delegate, serverDefinition.launch,
+			new NullLogger(), false, store.add(new McpTaskManager()),
+		));
+		const first = connection.start({});
+		const second = connection.start({});
+		await connection.stop();
+		assert.strictEqual((await first).state, McpConnectionState.Kind.Stopped);
+		assert.strictEqual((await second).state, McpConnectionState.Kind.Stopped);
+	});
+
 	test('should stop and set state to Stopped', async () => {
 		// Create server connection
 		const connection = instantiationService.createInstance(

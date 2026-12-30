@@ -3,7 +3,8 @@
 	"compilerOptions": {
 		"module": "esnext",
 		"moduleResolution": "bundler",
-		"noCheck": true,
+		"skipLibCheck": true,
+		"types": ["mocha", "sinon", "trusted-types", "wicg-file-system-access"],
 		"preserveConstEnums": true,
 		"rootDir": "../../..",
 		"outDir": "../../../.build/test-ai"
@@ -11,8 +12,14 @@
 	"include": [
 		"../../../src/vs/platform/ai/node/commandSandbox.ts",
 		"*.test.ts",
+		"teamProject.sandbox.ts",
 		"../../smoke/ai-smoke.test.ts",
 		"../../../src/vs/platform/ai/test/**/*.test.ts",
-		"../../../src/vs/workbench/contrib/aiDiffApply/test/**/*.test.ts"
+		"../../../src/vs/workbench/contrib/aiDiffApply/test/**/*.test.ts",
+		"../../../src/vs/workbench/contrib/chat/test/common/model/studioSessionBranches.test.ts",
+		"../../../src/vs/workbench/contrib/mcp/test/common/studioMcpDispatch.test.ts",
+		"../../../src/vs/workbench/contrib/debug/common/debugProtocol.d.ts",
+		"../../../src/typings",
+		"../../../src/vscode-dts/vscode.d.ts"
 	]
 }

@@ -14,6 +14,10 @@ import {
 	type IConfigurationRegistry,
 } from '../../../platform/configuration/common/configurationRegistry.js';
 import { aiConfigurationNode } from '../common/aiConfiguration.js';
+import { IStudioLLMProviderService } from '../common/llmProvider.js';
+import { StudioLLMProviderService } from './llmProviderService.js';
+import { IStudioAgentMiddlewareService } from '../common/agentMiddleware.js';
+import { StudioAgentMiddlewareService } from './agentMiddlewareService.js';
 import { IAIModelService, AIModelService } from './aiModelService.js';
 import { IAIAgentService, AIAgentService } from './aiAgentService.js';
 import { IAICompletionService, AICompletionService } from './aiCompletionService.js';
@@ -31,6 +35,8 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration)
 	.registerConfiguration(aiConfigurationNode);
 
 // ── AI Services (lazy instantiation) ────────────────────────────
+registerSingleton(IStudioLLMProviderService, StudioLLMProviderService, InstantiationType.Delayed);
+registerSingleton(IStudioAgentMiddlewareService, StudioAgentMiddlewareService, InstantiationType.Delayed);
 registerSingleton(IAIModelService, AIModelService, InstantiationType.Delayed);
 registerSingleton(IAIAgentService, AIAgentService, InstantiationType.Delayed);
 registerSingleton(IAICompletionService, AICompletionService, InstantiationType.Delayed);

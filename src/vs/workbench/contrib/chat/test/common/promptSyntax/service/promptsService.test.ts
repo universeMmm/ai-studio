@@ -1197,7 +1197,7 @@ suite('PromptsService', () => {
 					// Claude tools mapped to vscode equivalents
 					tools: ['read/readFile', 'read/getNotebookSummary', 'edit/editNotebook', 'edit/editFiles', 'execute'],
 					// Claude model mapped to vscode equivalent
-					model: ['Claude Opus 4.6 (copilot)'],
+					model: ['Claude Opus 4.6 (ai-studio)'],
 					agentInstructions: {
 						content: 'I am a Claude agent.',
 						toolReferences: [],
@@ -1219,7 +1219,7 @@ suite('PromptsService', () => {
 					target: Target.Claude,
 					// Tools mapped: Glob->search/fileSearch, Grep->search/textSearch, Write->edit/create*, Task->agent, Skill->[] (empty)
 					tools: ['search/fileSearch', 'search/textSearch', 'edit/createDirectory', 'edit/createFile', 'edit/createJupyterNotebook', 'agent'],
-					model: ['Claude Sonnet 4.5 (copilot)'],
+					model: ['Claude Sonnet 4.5 (ai-studio)'],
 					agentInstructions: {
 						content: 'I am another Claude agent.',
 						toolReferences: [],

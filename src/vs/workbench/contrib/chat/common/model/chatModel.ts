@@ -30,7 +30,7 @@ import { CellUri, ICellEditOperation } from '../../../notebook/common/notebookCo
 import { ChatRequestToolReferenceEntry, IChatRequestVariableEntry, isImplicitVariableEntry, isStringImplicitContextValue, isStringVariableEntry } from '../attachments/chatVariableEntries.js';
 import { migrateLegacyTerminalToolSpecificData } from '../chat.js';
 import { ChatPerfMark, markChat } from '../chatPerf.js';
-import { ChatAgentVoteDirection, ChatRequestQueueKind, ChatResponseClearToPreviousToolInvocationReason, ElicitationState, IChatAgentMarkdownContentWithVulnerability, IChatClearToPreviousToolInvocation, IChatCodeCitation, IChatCommandButton, IChatConfirmation, IChatContentInlineReference, IChatContentReference, IChatDisabledClaudeHooksPart, IChatEditingSessionAction, IChatElicitationRequest, IChatElicitationRequestSerialized, IChatExternalEdit, IChatExternalToolInvocationUpdate, IChatExtensionsContent, IChatFollowup, IChatHookPart, IChatLocationData, IChatMarkdownContent, IChatMcpServersStarting, IChatMcpServersStartingSerialized, IChatModelReference, IChatMultiDiffData, IChatMultiDiffDataSerialized, IChatNotebookEdit, IChatProgress, IChatPlanReview, IChatProgressMessage, IChatPullRequestContent, IChatQuestionCarousel, IChatResponseCodeblockUriPart, IChatResponseProgressFileTreeData, IChatSendRequestOptions, IChatService, IChatSessionTiming, IChatTask, IChatTaskSerialized, IChatTextEdit, IChatThinkingPart, IChatToolInvocation, IChatToolInvocationSerialized, IChatTreeData, IChatUndoStop, IChatUsage, IChatUsedContext, IChatWarningMessage, IChatInfoMessage, IChatWorkspaceEdit, ResponseModelState, ToolConfirmKind, isIUsedContext } from '../chatService/chatService.js';
+import { ChatAgentVoteDirection, ChatRequestQueueKind, ChatResponseClearToPreviousToolInvocationReason, ElicitationState, IChatAgentMarkdownContentWithVulnerability, IChatClearToPreviousToolInvocation, IChatCodeCitation, IChatCommandButton, IChatConfirmation, IChatContentInlineReference, IChatContentReference, IChatDisabledClaudeHooksPart, IChatDiscardStreamingMarkdown, IChatEditingSessionAction, IChatElicitationRequest, IChatElicitationRequestSerialized, IChatExternalEdit, IChatExternalToolInvocationUpdate, IChatExtensionsContent, IChatFollowup, IChatHookPart, IChatLocationData, IChatMarkdownContent, IChatMcpServersStarting, IChatMcpServersStartingSerialized, IChatModelReference, IChatMultiDiffData, IChatMultiDiffDataSerialized, IChatNotebookEdit, IChatProgress, IChatPlanReview, IChatProgressMessage, IChatPullRequestContent, IChatQuestionCarousel, IChatResponseCodeblockUriPart, IChatResponseProgressFileTreeData, IChatSendRequestOptions, IChatService, IChatSessionTiming, IChatTask, IChatTaskSerialized, IChatTextEdit, IChatThinkingPart, IChatToolInvocation, IChatToolInvocationSerialized, IChatTreeData, IChatUndoStop, IChatUsage, IChatUsedContext, IChatWarningMessage, IChatInfoMessage, IChatWorkspaceEdit, ResponseModelState, ToolConfirmKind, isIUsedContext } from '../chatService/chatService.js';
 import { ChatAgentLocation, ChatModeKind, ChatPermissionLevel } from '../constants.js';
 import { ChatToolInvocation } from './chatProgressTypes/chatToolInvocation.js';
 import { ChatPlanReviewData } from './chatProgressTypes/chatPlanReviewData.js';
@@ -62,6 +62,7 @@ export interface IChatPendingRequest {
  * Excludes observables and non-serializable fields.
  */
 export interface ISerializableSendOptions {
+	studioSlash?: IChatSendRequestOptions['studioSlash'];
 	modeInfo?: IChatRequestModeInfo;
 	userSelectedModelId?: string;
 	/** Static snapshot of user-selected tools (not an observable) */
@@ -314,7 +315,7 @@ export interface IChatResponseModel {
 	setUsage(usage: IChatUsage): void;
 	setEditApplied(edit: IChatTextEditGroup, editCount: number): boolean;
 	resolveInlineReference(resolveId: string, resolvedReference: IChatContentInlineReference): boolean;
-	updateContent(progress: IChatProgressResponseContent | IChatTextEdit | IChatNotebookEdit | IChatTask | IChatExternalToolInvocationUpdate, quiet?: boolean): void;
+	updateContent(progress: IChatProgressResponseContent | IChatTextEdit | IChatNotebookEdit | IChatTask | IChatExternalToolInvocationUpdate | IChatDiscardStreamingMarkdown, quiet?: boolean): void;
 	/**
 	 * Adopts any partially-undo {@link response} as the {@link entireResponse}.
 	 * Only valid when {@link isComplete}. This is needed because otherwise an
@@ -813,8 +814,32 @@ export class Response extends AbstractResponse implements IDisposable {
 		this._contentChanged(true);
 	}
 
-	updateContent(progress: IChatProgressResponseContent | IChatTextEdit | IChatNotebookEdit | IChatTask | IChatExternalToolInvocationUpdate, quiet?: boolean): void {
-		if (progress.kind === 'clearToPreviousToolInvocation') {
+	updateContent(progress: IChatProgressResponseContent | IChatTextEdit | IChatNotebookEdit | IChatTask | IChatExternalToolInvocationUpdate | IChatDiscardStreamingMarkdown, quiet?: boolean): void {
+		if (progress.kind === 'multiDiffData' && 'studioTurnSummary' in progress.multiDiffData && progress.multiDiffData.studioTurnSummary) {
+			// A background write can settle after the foreground response. Replace
+			// only its local receipt, leaving ordinary multi-file diffs untouched.
+			const index = this._responseParts.findIndex(part => part.kind === 'multiDiffData'
+				&& 'studioTurnSummary' in part.multiDiffData && part.multiDiffData.studioTurnSummary);
+			if (progress.multiDiffData.resources.length) {
+				if (index < 0) { this._responseParts.push(progress); }
+				else { this._responseParts[index] = progress; }
+			} else if (index >= 0) { this._responseParts.splice(index, 1); }
+			else { return; }
+			this._contentChanged(quiet);
+			return;
+		}
+		if (progress.kind === 'discardStreamingMarkdown') {
+			// Retain warnings, approval cards and any earlier reply from before a
+			// supplementary instruction, even if there was no intervening tool.
+			const id = progress.markdownStreamId;
+			if (!Number.isSafeInteger(id) || id < 1) { return; }
+			const kept = this._responseParts.filter(part => part.kind !== 'markdownContent' || part.markdownStreamId !== id);
+			if (kept.length !== this._responseParts.length) {
+				this._responseParts = kept;
+				this._contentChanged(quiet);
+			}
+			return;
+		} else if (progress.kind === 'clearToPreviousToolInvocation') {
 			if (progress.reason === ChatResponseClearToPreviousToolInvocationReason.CopyrightContentRetry) {
 				this.clearToPreviousToolInvocation(localize('copyrightContentRetry', "Response cleared due to possible match to public code, retrying with modified prompt."));
 			} else if (progress.reason === ChatResponseClearToPreviousToolInvocationReason.FilteredContentRetry) {
@@ -831,7 +856,7 @@ export class Response extends AbstractResponse implements IDisposable {
 				.filter(p => p.kind !== 'textEditGroup')
 				.at(-1);
 
-			if (!lastResponsePart || lastResponsePart.kind !== 'markdownContent' || !canMergeMarkdownStrings(lastResponsePart.content, progress.content)) {
+			if (!lastResponsePart || lastResponsePart.kind !== 'markdownContent' || lastResponsePart.markdownStreamId !== progress.markdownStreamId || !canMergeMarkdownStrings(lastResponsePart.content, progress.content)) {
 				// The last part can't be merged with- not markdown, or markdown with different permissions
 				this._responseParts.push(progress);
 			} else {
@@ -1385,7 +1410,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 	/**
 	 * Apply a progress update to the actual response content.
 	 */
-	updateContent(responsePart: IChatProgressResponseContent | IChatTextEdit | IChatNotebookEdit | IChatExternalToolInvocationUpdate, quiet?: boolean) {
+	updateContent(responsePart: IChatProgressResponseContent | IChatTextEdit | IChatNotebookEdit | IChatExternalToolInvocationUpdate | IChatDiscardStreamingMarkdown, quiet?: boolean) {
 		this._response.updateContent(responsePart, quiet);
 	}
 
@@ -2224,12 +2249,18 @@ export class ChatModel extends Disposable implements IChatModel {
 	}
 
 	/**
-	 * @internal Used by ChatService to dequeue all consecutive steering requests at the front of the queue.
+	 * @internal Used by ChatService to dequeue consecutive compatible steering requests at the front of the queue.
 	 * Returns an empty array if the first pending request is not a steering request.
 	 */
 	dequeueAllSteeringRequests(): IChatPendingRequest[] {
 		const steeringRequests: IChatPendingRequest[] = [];
 		while (this._pendingRequests.at(0)?.kind === ChatRequestQueueKind.Steering) {
+			// A template must neither consume a neighbour's text and attachments
+			// as arguments nor lose its own selection to the first message.
+			if (this._pendingRequests[0].sendOptions.studioSlash !== undefined) {
+				if (!steeringRequests.length) { steeringRequests.push(this._pendingRequests.shift()!); }
+				break;
+			}
 			steeringRequests.push(this._pendingRequests.shift()!);
 		}
 		if (steeringRequests.length > 0) {
@@ -3030,6 +3061,7 @@ export function getCodeCitationsMessage(citations: ReadonlyArray<IChatCodeCitati
  */
 export function serializeSendOptions(options: IChatSendRequestOptions): ISerializableSendOptions {
 	return {
+		studioSlash: options.studioSlash,
 		modeInfo: options.modeInfo,
 		userSelectedModelId: options.userSelectedModelId,
 		userSelectedTools: options.userSelectedTools?.get(),

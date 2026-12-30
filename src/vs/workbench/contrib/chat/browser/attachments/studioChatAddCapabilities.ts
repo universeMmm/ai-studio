@@ -3,9 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
+import { escapeIcons } from '../../../../../base/common/iconLabels.js';
 import { parse as parseJSONC, ParseError } from '../../../../../base/common/json.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { basename, joinPath } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -18,17 +21,17 @@ import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { PromptFileVariableKind, toPromptFileVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { ChatConfiguration } from '../../common/constants.js';
-import { ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
 import { isContributionEnabled } from '../../common/enablement.js';
 import { IAgentPlugin, IAgentPluginService } from '../../common/plugins/agentPluginService.js';
-import { PromptsType } from '../../common/promptSyntax/promptTypes.js';
-import { IChatPromptSlashCommand } from '../../common/promptSyntax/service/promptsService.js';
+import { PromptsConfig } from '../../common/promptSyntax/config/config.js';
 import { AgentPluginEditorInput } from '../agentPluginEditor/agentPluginEditorInput.js';
 import { AgentPluginItemKind } from '../agentPluginEditor/agentPluginItems.js';
 import { IChatWidget } from '../chat.js';
+import { discoverStudioSkills, type StudioSkill } from './studioSkills.js';
 
 export interface IStudioChatAddCapability {
 	readonly id: string;
@@ -50,7 +53,7 @@ export async function getStudioChatAddCapabilities(
 	token: CancellationToken,
 ): Promise<readonly IStudioChatAddCapability[]> {
 	const commandService = accessor.get(ICommandService);
-	const harnessService = accessor.get(ICustomizationHarnessService);
+	const trust = accessor.get(IWorkspaceTrustManagementService);
 	const pluginService = accessor.get(IAgentPluginService);
 	const editorService = accessor.get(IEditorService);
 	const instantiationService = accessor.get(IInstantiationService);
@@ -73,19 +76,32 @@ export async function getStudioChatAddCapabilities(
 			icon: Codicon.lightbulb,
 			section: 'skills',
 			run: async () => {
-				type SkillPick = IQuickPickItem & { skill?: IChatPromptSlashCommand; commandId?: string };
+				type SkillPick = IQuickPickItem & { skill?: StudioSkill; commandId?: string };
+				const current = () => widget.domNode.isConnected && widget.attachmentCapabilities.supportsPromptAttachments
+					&& widget.viewModel?.sessionResource.toString() === sessionResource.toString();
+				const enabled = () => trust.isWorkspaceTrusted() && configurationService.getValue<boolean>(PromptsConfig.USE_AGENT_SKILLS);
+				if (!current()) { return; }
+				if (!enabled()) {
+					notificationService.warn(localize('studio.add.skill.disabled', '请先打开受信任的项目并启用技能。'));
+					return;
+				}
 				// The parent menu's cancellation token ends when it closes. The
 				// subsequent picker must keep its own lifetime until selection/cancel.
-				const picks = harnessService.getSlashCommands(sessionResource, CancellationToken.None).then(commands => {
+				const listeners = new DisposableStore();
+				const source = new CancellationTokenSource();
+				listeners.add(widget.onDidChangeViewModel(() => source.cancel()));
+				listeners.add(widget.onDidHide(() => source.cancel()));
+				listeners.add(trust.onDidChangeTrust(() => source.cancel()));
+				const discover = () => instantiationService.invokeFunction(discoverStudioSkills, sessionResource, 'workspace', source.token);
+				const picks = discover().then(skills => {
 					const items: (SkillPick | IQuickPickSeparator)[] = [];
-					const seen = new Set<string>();
-					for (const skill of commands.filter(command => command.type === PromptsType.skill && command.userInvocable).sort((a, b) => a.name.localeCompare(b.name))) {
-						const key = skill.uri.toString();
-						if (seen.has(key)) {
-							continue;
-						}
-						seen.add(key);
-						items.push({ label: skill.name, description: skill.description, skill });
+					for (const skill of skills.filter(item => item.manual).sort((a, b) => a.name.localeCompare(b.name) || a.source.localeCompare(b.source))) {
+						const description = skill.description.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim();
+						const origin = skill.automatic ? skill.source : localize('studio.add.skill.manual', '{0} · 仅手动', skill.source);
+						items.push({
+							label: escapeIcons(skill.name), description: escapeIcons(origin),
+							detail: description ? escapeIcons(description) : undefined, skill,
+						});
 					}
 					items.push(
 						{ type: 'separator', label: localize('studio.add.skill.setup', '技能设置') },
@@ -93,20 +109,35 @@ export async function getStudioChatAddCapabilities(
 					);
 					return items;
 				});
-				const pick = await quickInputService.pick<SkillPick>(picks, {
-					title: localize('studio.add.skill', '添加技能'),
-					placeHolder: localize('studio.add.skill.placeholder', '搜索已配置的技能，或创建新技能'),
-					matchOnDescription: true,
-				});
-				if (pick?.commandId) {
-					await commandService.executeCommand(pick.commandId);
-					return;
-				}
-				if (widget.domNode.isConnected && widget.viewModel?.sessionResource.toString() === sessionResource.toString()) {
-					if (pick?.skill) {
-						widget.attachmentModel.addContext(toPromptFileVariableEntry(pick.skill.uri, PromptFileVariableKind.PromptFile, pick.skill.name));
+				try {
+					const pick = await quickInputService.pick<SkillPick>(picks, {
+						title: localize('studio.add.skill', '添加技能'),
+						placeHolder: localize('studio.add.skill.placeholder', '按技能名称、来源或说明搜索'),
+						matchOnDescription: true, matchOnDetail: true,
+					}, source.token);
+					if (!current() || source.token.isCancellationRequested) { return; }
+					if (pick?.commandId) {
+						await commandService.executeCommand(pick.commandId);
+						return;
+					}
+					const selected = pick?.skill;
+					if (selected) {
+						// Re-check the original URI. A different skill can have the same name.
+						const skill = (await discover()).find(item => item.manual && item.uri.toString() === selected.uri.toString()
+							&& item.name === selected.name && item.source === selected.source && item.description === selected.description);
+						if (!current() || source.token.isCancellationRequested) { return; }
+						if (skill && enabled()) {
+							widget.attachmentModel.addContext({ ...toPromptFileVariableEntry(skill.uri, PromptFileVariableKind.PromptFile, skill.source), studioSkill: true });
+						} else {
+							notificationService.warn(localize('studio.add.skill.changed', '技能来源或可用状态已变化，请重新选择。'));
+						}
 					}
 					widget.focusInput();
+				} catch (error) {
+					if (!isCancellationError(error)) { throw error; }
+				} finally {
+					listeners.dispose();
+					source.dispose(true);
 				}
 			},
 		});

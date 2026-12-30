@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AsyncIterableProducer, raceCancellationError, Sequencer } from '../../../../base/common/async.js';
+import { CancellationError } from '../../../../base/common/errors.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Iterable } from '../../../../base/common/iterator.js';
 import * as json from '../../../../base/common/json.js';
@@ -37,7 +38,7 @@ import { mcpActivationEvent } from './mcpConfiguration.js';
 import { McpDevModeServerAttache } from './mcpDevMode.js';
 import { McpIcons, parseAndValidateMcpIcon, StoredMcpIcons } from './mcpIcons.js';
 import { IMcpRegistry } from './mcpRegistryTypes.js';
-import { IMcpSandboxService } from './mcpSandboxService.js';
+import { IMcpSandboxService, releaseMcpSandboxRuntime } from './mcpSandboxService.js';
 import { McpServerRequestHandler } from './mcpServerRequestHandler.js';
 import { McpTaskManager } from './mcpTaskManager.js';
 import { ElicitationKind, extensionMcpCollectionPrefix, IMcpElicitationService, IMcpIcons, IMcpPotentialSandboxBlock, IMcpPrompt, IMcpPromptMessage, IMcpResource, IMcpResourceTemplate, IMcpSamplingService, IMcpServer, IMcpServerConnection, IMcpServerStartOpts, IMcpTool, IMcpToolCallContext, McpCapability, McpCollectionDefinition, McpCollectionReference, McpConnectionFailedError, McpConnectionState, McpDefinitionReference, mcpPromptReplaceSpecialChars, McpResourceURI, McpServerCacheState, McpServerDefinition, McpServerStaticToolAvailability, McpServerTransportType, McpToolName, McpToolVisibility, MpcResponseError, UserInteractionRequiredError } from './mcpTypes.js';
@@ -300,7 +301,14 @@ export class McpServer extends Disposable implements IMcpServer {
 	 * Helper function to call the function on the handler once it's online. The
 	 * connection started if it is not already.
 	 */
-	public static async callOn<R>(server: IMcpServer, fn: (handler: McpServerRequestHandler, connection: IMcpServerConnection) => Promise<R>, token: CancellationToken = CancellationToken.None): Promise<R> {
+	public static async callOn<R>(server: IMcpServer, fn: (handler: McpServerRequestHandler, connection: IMcpServerConnection) => Promise<R>, token: CancellationToken = CancellationToken.None, liveOnly = false): Promise<R> {
+		if (liveOnly) {
+			// A one-shot Studio approval never permits starting a replacement server.
+			const connection = server.connection.get();
+			const handler = connection?.handler.get();
+			if (!connection || !handler || token.isCancellationRequested) { throw new CancellationError(); }
+			return raceCancellationError(fn(handler, connection), token);
+		}
 		await server.start({ promptType: 'all-untrusted' }); // idempotent
 
 		let ranOnce = false;
@@ -511,6 +519,20 @@ export class McpServer extends Disposable implements IMcpServer {
 			this._potentialSandboxBlockListener.value = cnx?.onPotentialSandboxBlock(block => this.recordPotentialSandboxBlock(block));
 		}));
 
+		// A newly resolved connection is initially Stopped. Keep its settings
+		// until the transport has started and reached a terminal state. McpServer
+		// resolves a fresh connection on restart, even when still registered.
+		let launched: IMcpServerConnection | undefined;
+		this._register(autorun(reader => {
+			const cnx = this._connection.read(reader);
+			if (cnx && McpConnectionState.isRunning(cnx.state.read(reader))) {
+				launched = cnx;
+			} else {
+				if (cnx && cnx === launched) { releaseMcpSandboxRuntime(cnx.launchDefinition); }
+				launched = undefined;
+			}
+		}));
+
 		const staticMetadata = derived(reader => {
 			const def = this._fullDefinitions.read(reader).server;
 			return def && def.cacheNonce !== this._tools.fromCache?.nonce ? def.staticMetadata : undefined;
@@ -590,15 +612,24 @@ export class McpServer extends Disposable implements IMcpServer {
 		}, token);
 	}
 
-	public start({ interaction, autoTrustChanges, promptType, debug, errorOnUserInteraction }: IMcpServerStartOpts = {}): Promise<McpConnectionState> {
+	public start({ interaction, autoTrustChanges, promptType, debug, errorOnUserInteraction, studioCanStart, studioStartToken }: IMcpServerStartOpts = {}): Promise<McpConnectionState> {
 		interaction?.participants.set(this.definition.id, { s: 'unknown' });
 
 		return this._connectionSequencer.queue<McpConnectionState>(async () => {
+			// The queue itself must advance when Studio stops waiting, including
+			// while an extension is activating or resolving a connection.
+			const wait = <T>(pending: Promise<T>) => studioStartToken ? raceCancellationError(pending, studioStartToken) : pending;
+			const checkCancellation = () => {
+				if (studioStartToken?.isCancellationRequested) { throw new CancellationError(); }
+			};
+			checkCancellation();
 			const activationEvent = mcpActivationEvent(this.collection.id.slice(extensionMcpCollectionPrefix.length));
 			if (this._requiresExtensionActivation && !this._extensionService.activationEventIsDone(activationEvent)) {
-				await this._extensionService.activateByEvent(activationEvent);
-				await Promise.all(this._mcpRegistry.delegates.get()
-					.map(r => r.waitForInitialProviderPromises()));
+				await wait(this._extensionService.activateByEvent(activationEvent));
+				checkCancellation();
+				await wait(Promise.all(this._mcpRegistry.delegates.get()
+					.map(r => r.waitForInitialProviderPromises())));
+				checkCancellation();
 				// This can happen if the server was created from a cached MCP server seen
 				// from an extension, but then it wasn't registered when the extension activated.
 				if (this._store.isDisposed) {
@@ -617,13 +648,15 @@ export class McpServer extends Disposable implements IMcpServer {
 			if (!connection) {
 				this._lastModeDebugged = !!debug;
 				const that = this;
-				connection = await this._mcpRegistry.resolveConnection({
+				const resolving = this._mcpRegistry.resolveConnection({
 					interaction,
 					autoTrustChanges,
 					promptType,
 					trustNonceBearer: {
 						get trustedAtNonce() { return that.trustedAtNonce; },
-						set trustedAtNonce(nonce: string | undefined) { that.trustedAtNonce = nonce; }
+						set trustedAtNonce(nonce: string | undefined) {
+							if (!studioStartToken?.isCancellationRequested) { that.trustedAtNonce = nonce; }
+						}
 					},
 					logger: this._logger,
 					collectionRef: this.collection,
@@ -632,11 +665,23 @@ export class McpServer extends Disposable implements IMcpServer {
 					errorOnUserInteraction,
 					taskManager: this._taskManager,
 				});
+				try {
+					connection = await wait(resolving);
+				} catch (error) {
+					if (studioStartToken?.isCancellationRequested) {
+						// A provider may finish after cancellation. Dispose only its
+						// unadopted result, never a connection now owned by a retry.
+						void resolving.then(late => {
+							if (late && late !== this._connection.get()) { late.dispose(); }
+						}, () => { });
+					}
+					throw error;
+				}
 				if (!connection) {
 					return { state: McpConnectionState.Kind.Stopped };
 				}
 
-				if (this._store.isDisposed) {
+				if (this._store.isDisposed || studioStartToken?.isCancellationRequested || (studioCanStart && !studioCanStart(connection, true))) {
 					connection.dispose();
 					return { state: McpConnectionState.Kind.Stopped };
 				}
@@ -646,12 +691,15 @@ export class McpServer extends Disposable implements IMcpServer {
 				if (connection.definition.devMode) {
 					this.showOutput();
 				}
+			} else if (studioCanStart && !studioCanStart(connection, false)) {
+				return { state: McpConnectionState.Kind.Stopped };
 			}
 
 			this._potentialSandboxBlocks.length = 0;
 
 			const start = Date.now();
-			let state = await connection.start({
+			checkCancellation();
+			let state = await wait(connection.start({
 				createMessageRequestHandler: (params, token) => this._samplingService.sample({
 					isDuringToolCall: this.runningToolCalls.size > 0,
 					server: this,
@@ -670,7 +718,8 @@ export class McpServer extends Disposable implements IMcpServer {
 					r.dispose();
 					return r.value;
 				}
-			});
+			}));
+			checkCancellation();
 
 			this._telemetryService.publicLog2<ServerBootState, ServerBootStateClassification>('mcp/serverBootState', {
 				state: McpConnectionState.toKindString(state.state),
@@ -682,7 +731,7 @@ export class McpServer extends Disposable implements IMcpServer {
 			// initializes before resolving (throwing if it ends up needing auth)
 			if (errorOnUserInteraction && state.state === McpConnectionState.Kind.Running) {
 				let disposable: IDisposable;
-				state = await new Promise<McpConnectionState>((resolve, reject) => {
+				state = await wait(new Promise<McpConnectionState>((resolve, reject) => {
 					disposable = autorun(reader => {
 						const handler = connection.handler.read(reader);
 						if (handler) {
@@ -698,24 +747,26 @@ export class McpServer extends Disposable implements IMcpServer {
 							resolve(s);
 						}
 					});
-				}).finally(() => disposable.dispose());
+				})).finally(() => disposable.dispose());
+				checkCancellation();
 			}
 
 			if (state.state === McpConnectionState.Kind.Error) {
 				let disposable: IDisposable;
-				state = await new Promise<McpConnectionState>((resolve, reject) => {
+				state = await wait(new Promise<McpConnectionState>((resolve, reject) => {
 					disposable = autorun(reader => {
 						const cnx = this._connection.read(reader);
 						const state = cnx?.state.read(reader);
 						if (cnx && state?.state === McpConnectionState.Kind.Error) {
 							if (!this._isQuietStart) {
 								this.showInteractiveError(cnx, state, this._lastModeDebugged);
+								resolve(state);
 							} else {
 								reject(new UserInteractionRequiredError('start'));
 							}
 						}
 					});
-				}).finally(() => disposable.dispose());
+				})).finally(() => disposable.dispose());
 			}
 
 			return state;
@@ -1213,6 +1264,7 @@ export class McpTool implements IMcpTool {
 			const shouldUseTask = serverSupportsTasksForTools && (taskHint === 'required' || taskHint === 'optional');
 
 			try {
+				context?.studioDispatch?.();
 				const result = await h.callTool({
 					name,
 					arguments: params,
@@ -1225,6 +1277,9 @@ export class McpTool implements IMcpTool {
 
 				return result;
 			} catch (err) {
+				// A lost response cannot prove a remote operation did not run.
+				// A Studio approval covers exactly one tools/call, including elicitation.
+				if (context?.studioDispatch) { throw err; }
 				// Handle URL elicitation required error
 				if (err instanceof MpcResponseError && err.code === MCP.URL_ELICITATION_REQUIRED && allowRetry) {
 					await this._handleElicitationErr(err, context, token);
@@ -1240,7 +1295,7 @@ export class McpTool implements IMcpTool {
 			} finally {
 				store.dispose();
 			}
-		}, token);
+		}, token, !!context?.studioDispatch);
 	}
 
 	private async _handleElicitationErr(err: MpcResponseError, context: IMcpToolCallContext | undefined, token: CancellationToken) {

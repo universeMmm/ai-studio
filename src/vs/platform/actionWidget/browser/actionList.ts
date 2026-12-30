@@ -443,6 +443,10 @@ function getKeyboardNavigationLabel<T>(item: IActionListItem<T>): string | undef
 export interface IActionListOptions {
 	/** Preferred side of the anchor. The list scrolls within the available space. */
 	readonly anchorPosition?: AnchorPosition;
+	/** Keep an above-anchor list clear of an overlay such as a title bar. */
+	readonly viewportTopInset?: number;
+	/** Maximum height in CSS pixels for the list including its filter and footer. */
+	readonly maxHeight?: number;
 	/**
 	 * When true, shows a filter input.
 	 */
@@ -1024,7 +1028,11 @@ export class ActionListWidget<T> extends Disposable {
 				const element = this._list.element(i);
 				if (element.kind === ActionListItemKind.Action && (element.item as { checked?: boolean })?.checked) {
 					this._list.setFocus([i]);
-					this._list.reveal(i);
+					// Revealing into a zero-height viewport scrolls earlier items out of
+					// view even if they would fit after layout. focus() reveals it then.
+					if (this._hasLaidOut) {
+						this._list.reveal(i);
+					}
 					return;
 				}
 			}
@@ -1753,6 +1761,8 @@ export class ActionList<T> extends Disposable {
 	private readonly _widget: ActionListWidget<T>;
 
 	private readonly _anchor: HTMLElement | StandardMouseEvent | IAnchor;
+	private readonly _viewportTopInset: number;
+	private readonly _maxHeight: number;
 	private _lastMinWidth = 0;
 	private _cachedMaxWidth: number | undefined;
 	private _hasLaidOut = false;
@@ -1799,6 +1809,8 @@ export class ActionList<T> extends Disposable {
 	) {
 		super();
 		this._anchor = anchor;
+		this._viewportTopInset = Math.max(0, options?.viewportTopInset ?? 0);
+		this._maxHeight = options?.maxHeight ?? Number.POSITIVE_INFINITY;
 		this._showAbove = options?.anchorPosition === undefined ? undefined : options.anchorPosition === AnchorPosition.ABOVE;
 
 		this._widget = this._register(instantiationService.createInstance(
@@ -1886,7 +1898,7 @@ export class ActionList<T> extends Disposable {
 			const anchorTopInViewport = anchorRect.top - targetWindow.pageYOffset;
 			const bottomGap = 30;
 			const spaceBelow = viewportHeight - anchorTopInViewport - anchorRect.height - bottomGap;
-			const spaceAbove = anchorTopInViewport;
+			const spaceAbove = anchorTopInViewport - this._viewportTopInset;
 
 			// Lock the direction on first layout based on whether the full
 			// unconstrained list fits below. Once decided, the dropdown stays
@@ -1903,7 +1915,7 @@ export class ActionList<T> extends Disposable {
 			availableHeight = widgetTop > 0 ? windowHeight - widgetTop - padding : windowHeight * 0.7;
 		}
 
-		const viewportMaxHeight = Math.floor(targetWindow.innerHeight * 0.6);
+		const viewportMaxHeight = Math.max(chromeHeight, Math.floor(Math.min(targetWindow.innerHeight * 0.6, this._maxHeight)));
 		const actionLineHeight = this._widget.lineHeight;
 		const maxHeight = Math.min(Math.max(availableHeight, actionLineHeight * 3 + chromeHeight), viewportMaxHeight);
 		const height = Math.min(listHeight + chromeHeight, maxHeight);
