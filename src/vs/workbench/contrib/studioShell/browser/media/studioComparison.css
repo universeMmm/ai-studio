@@ -251,6 +251,13 @@
 		padding: 6px 8px;
 		border-radius: 10px;
 	}
+	/* Keep the actual diff above the write action in a split editor. */
+	.studio-comparison .compare-turn .compare-content[data-preview=true] .compare-files { order: 0; }
+	.studio-comparison .compare-turn:has([data-preview=true]) .compare-caption {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
 	.studio-comparison .compare-content:has(.compare-editor) .compare-files-heading h3 { display: none; }
 	.studio-comparison .compare-content:has(.compare-editor) .compare-paths {
 		display: flex;

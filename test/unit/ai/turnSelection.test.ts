@@ -28,7 +28,7 @@ import { captureGitBaseline, captureGitInputs } from '../../../src/vs/platform/a
 import { inspectTurnContents } from '../../../src/vs/platform/ai/node/turnContents.js';
 import { gitInputAttachmentsMatch, gitInputCandidates, matchGitInput, reviewGitSources, verifyGitContext } from '../../../src/vs/workbench/contrib/aiChat/browser/studioGitInputs.js';
 import { captureQuestion, checkQuestion } from '../../../src/vs/workbench/contrib/aiChat/browser/studioQuestion.js';
-import { originalSelection, watchTurnSelection } from '../../../src/vs/workbench/contrib/aiChat/browser/studioTurnSelection.js';
+import { canCompareTurn, originalSelection, watchTurnSelection } from '../../../src/vs/workbench/contrib/aiChat/browser/studioTurnSelection.js';
 import { toFileVariableEntry } from '../../../src/vs/workbench/contrib/chat/common/attachments/chatVariableEntries.js';
 import type { IChatRequestModel } from '../../../src/vs/workbench/contrib/chat/common/model/chatModel.js';
 import { LocalChatSessionUri } from '../../../src/vs/workbench/contrib/chat/common/model/chatUri.js';
@@ -47,7 +47,7 @@ function capture(root: URI, queries: readonly GitInputQuery[]) {
 	return captureGitInputs({ roots: [root], isCurrent: () => true }, new AbortController().signal, queries);
 }
 
-async function submit(root: URI) {
+async function submit(root: URI, automatic = true) {
 	const file = URI.joinPath(root, name);
 	const entries = [toFileVariableEntry(file, new Selection(...initial))];
 	const candidates = await gitInputCandidates(root, entries);
@@ -66,12 +66,14 @@ async function submit(root: URI) {
 	recorder.source({ kind: 'instruction', treatment: 'included' });
 	recorder.source({ kind: 'selection', treatment: 'included', variable: 0, bytes: Buffer.byteLength(selected), line: 2, endLine: 2,
 		identity: hash(entries[0].id), root: hash(root.toString()), resource: hash(file.toString()) });
-	const system = { role: 'system', content: SYSTEM_PROMPT + context } as const;
+	const system = { role: 'system', content: SYSTEM_PROMPT + (automatic ? context : '') } as const;
 	const user = { role: 'user', content: question + '\n\n' + selected } as const;
 	recorder.expectGitInputs(user.content, [input], (inputs, slots) => verifyGitContext(root, baseline, inputs, slots,
 		queries => capture(root, queries)), await captureQuestion(request, question));
-	recorder.document({ kind: 'editor', treatment: 'included', model: 1, version: 1 }, file, root, new Selection(1, 1, 1, context.length + 1),
-		system, { offset: SYSTEM_PROMPT.length, length: context.length });
+	if (automatic) {
+		recorder.document({ kind: 'editor', treatment: 'included', model: 1, version: 1 }, file, root, new Selection(1, 1, 1, context.length + 1),
+			system, { offset: SYSTEM_PROMPT.length, length: context.length });
+	}
 	recorder.bindInstruction(user);
 	await recorder.prepareGitContext(system);
 	const messages = [system, user];
@@ -79,7 +81,8 @@ async function submit(root: URI) {
 	trace.submitted(JSON.stringify({ messages }));
 	trace.response(200);
 	const record = readInputRecord(JSON.parse(JSON.stringify(recorder.data)), sessionResource.toString(), request.id);
-	assert.ok(record?.question && record.gitInputs && record.gitContext);
+	assert.ok(record?.question && record.gitInputs);
+	assert.equal(!!record.gitContext, automatic);
 	Object.assign(request, { response: { isComplete: true, isCanceled: false, requestId: request.id, result: { metadata: { studioInput: record } } } });
 	assert.ok(await gitInputAttachmentsMatch(root, record, entries));
 	const source = originalSelection(record, entries);
@@ -128,6 +131,32 @@ suite('Reviewing a submitted selection against the active editor', () => {
 	suiteTeardown(async () => { if (root) { await rm(root.fsPath, { recursive: true, force: true }); } });
 	setup(() => { store = new DisposableStore(); });
 	teardown(() => store.dispose());
+
+	test('only rechecks and reads unambiguous single-selection tasks with a live grant', async () => {
+		const { source, file, record } = await submit(root, false);
+		assert.ok(canCompareTurn(record));
+		assert.ok(!canCompareTurn(turn.record));
+		for (const change of [{ stopped: { diskFiles: 0, editorFiles: 0 } }, { cancelled: true }, { limited: true }, { retryOf: 1 },
+			{ attempts: [...record.attempts, ...record.attempts] }, { gitInputs: undefined },
+			{ sources: [record.sources[0]] }, { question: undefined }]) {
+			assert.ok(!canCompareTurn({ ...record, ...change }));
+		}
+		const { editors, lifetime, state } = active(store, file);
+		const watch = watchTurnSelection(editors, root, source, lifetime, () => {})!;
+		const { matches } = await capture(root, watch.queries);
+		assert.ok(watch.eligible);
+		const verified = matches.map(match => { assert.ok(match); return match; });
+		assert.equal(await watch.read(verified, () => false), undefined);
+		assert.equal(await watch.read(verified.slice(0, 2), allowed), undefined);
+		assert.deepEqual(await watch.read(verified, allowed), { uri: file, path: name, before });
+		const pending = watch.read(verified, allowed);
+		state.selections = [new Selection(...initial)];
+		assert.equal(await pending, undefined);
+		const same = active(store, file, initial);
+		const unchanged = watchTurnSelection(same.editors, root, source, same.lifetime, () => {})!;
+		assert.ok(!unchanged.eligible);
+		assert.equal(await unchanged.read(verified, allowed), undefined);
+	});
 
 	test('pins the submitted question and ordered explicit and automatic queries, including changes outside the Git fingerprint', async () => {
 		const { file, record, request } = turn;

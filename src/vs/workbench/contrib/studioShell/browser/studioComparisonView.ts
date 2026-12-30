@@ -48,6 +48,7 @@ export interface ComparisonActions {
 	readonly adoption?: { readonly side: AttemptSide; readonly status: 'applying' | 'applied' | 'incomplete' | 'undone' };
 	readonly onDidChangeAdoption?: Event<void>;
 	readonly onDidExpire?: Event<void>;
+	readonly previewReview?: 'dirty' | 'changed';
 	invalidate(): void;
 	dispose(): void;
 }
@@ -57,6 +58,8 @@ export interface ComparisonActions {
 export interface ComparisonDocument {
 	readonly live?: ComparisonActions;
 	readonly reveal?: () => Promise<void>;
+	readonly revealSide?: (side: AttemptSide) => Promise<void>;
+	readonly hasDraft?: () => boolean;
 	readonly caseFile?: 'paging';
 	readonly title: string;
 	readonly caption: string;
@@ -157,6 +160,7 @@ export class StudioComparisonView extends Disposable {
 		@IModelService private readonly models: IModelService,
 	) {
 		super();
+		if (document.revealSide) { this.page.classList.add('compare-turn'); }
 		dom.append(container, this.page);
 		this._register(toDisposable(() => this.page.remove()));
 		const top = dom.append(this.page, $('header.compare-top'));
@@ -176,6 +180,12 @@ export class StudioComparisonView extends Disposable {
 			}
 			if (session.onDidExpire) {
 				this._register(session.onDidExpire(() => {
+					if (document.revealSide) {
+						this.revision++;
+						this.details.clear();
+						dom.clearNode(this.page);
+						return;
+					}
 					if (this.pending === 'adopt' || this.pending === 'undo') { return; }
 					this.revision++;
 					this.pending = this.ticket = undefined;
@@ -378,6 +388,15 @@ export class StudioComparisonView extends Disposable {
 
 	private renderActions(session: ComparisonActions): void {
 		const adoption = session.adoption;
+		const reveal = this.document.revealSide;
+		if (reveal) {
+			const side = this.side;
+			const button = this.button(this.actions, 'compare-reveal', '查看 ' + side + ' 目录', () => {
+				void reveal(side).catch(() => { this.status.textContent = '无法打开工作树。'; });
+			});
+			button.prepend(renderIcon(Codicon.folderOpened));
+			this.details.add(toDisposable(() => button.remove()));
+		}
 		if (this.pending) {
 			this.status.textContent = { checking: '正在核对两份方案…', preview: '正在核对方案 ' + this.side + '…', adopt: '正在采纳…', undo: '正在撤销…' }[this.pending];
 			return;
@@ -385,7 +404,8 @@ export class StudioComparisonView extends Disposable {
 		let button: HTMLButtonElement;
 		if (adoption) {
 			const label = { applying: '正在采纳', applied: '已采纳', undone: '已撤销', incomplete: '' }[adoption.status];
-			this.status.textContent = this.message || (label ? label + '方案 ' + adoption.side : '写入结果未确认，请检查原文件。');
+			this.status.textContent = this.message || (label ? label + '方案 ' + adoption.side
+				+ (adoption.status === 'applied' && this.document.hasDraft?.() ? ' · 仅更新编辑器，尚未保存' : '') : '写入结果未确认，请检查原文件。');
 			if (adoption.status !== 'applied' || this.unavailable) { return; }
 			button = this.button(this.actions, 'compare-undo', '撤销采纳', () => void this.write('undo'));
 			button.prepend(renderIcon(Codicon.discard));
@@ -598,7 +618,9 @@ export class StudioComparisonView extends Disposable {
 		if (this.preview) {
 			const count = this.comparison.files.filter(change => change[this.side]).length;
 			const target = this.document.reveal ? '仅更新临时副本 source 中的 ' : '采纳后将更新原目录中的 ';
-			dom.append(meta, $('span', undefined, this.ticket ? target + count + ' 个文件' : '只读 · 不写入项目'));
+			const review = this.document.live?.previewReview;
+			const hint = review ? (review === 'dirty' ? '有未保存修改' : '原文件已变化') + ' · 采纳前需重新审查差异' : target + count + ' 个文件';
+			dom.append(meta, $('span', undefined, this.ticket ? hint : '只读 · 不写入项目'));
 		}
 		const host = dom.append(main, $('.compare-editor'));
 		const options = { isSimpleWidget: true, contributions: [] };

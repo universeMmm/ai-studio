@@ -56,7 +56,7 @@ function verification(scope: Scope, signal: AbortSignal, expected: TurnBaseline,
 	const recheck = async (matches: GitInputCapture['matches']) => {
 		authorized();
 		const after = await captureGitInputs({
-			roots: scope.roots, isCurrent: () => scope.isCurrent(), linkedDirectory: scope.linkedDirectory?.bind(scope), expectedModes,
+			roots: scope.roots, isCurrent: () => scope.isCurrent(), linkedDirectory: scope.linkedDirectory?.bind(scope), helper: scope.helper, expectedModes,
 		}, signal, requested, original.repository);
 		authorized();
 		verify(original, after.baseline);

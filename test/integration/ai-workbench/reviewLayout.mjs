@@ -59,7 +59,7 @@ async function loadComponents(page) {
 	});
 }
 
-function renderStart({ theme, counts, position, rules, personalRule, settings, model, policy, remaining }) {
+function renderStart({ theme, counts, position, rules, personalRule, settings, model, policy, remaining, attachments }) {
 	const host = document.querySelector('main');
 	host.className = 'monaco-workbench ' + theme;
 	const { files, deleted, both, reverted } = counts;
@@ -174,6 +174,19 @@ function renderStart({ theme, counts, position, rules, personalRule, settings, m
 			if (state === 'unavailable') { matches[0] = null; }
 		}
 	}
+	if (attachments) {
+		const selection = record.sources[1];
+		selection.variable = 1;
+		record.gitInputs.versions[0].variable = 1;
+		record.sources.splice(1, 0, { kind: 'file', variable: 0, treatment: 'included', bytes: 18 });
+		record.sources.push({ kind: 'history', treatment: 'included', count: 1 });
+		scope.sources.push('included', 'included');
+		scope.history.original = 1;
+		baseline.untracked = 1;
+		record.toolPolicy.v = 2;
+		record.attempts[0].tools = 24;
+		record.toolPolicy.builtIns = { prompt: version, definitions: Array.from({ length: 24 }, (_, n) => (n + 1).toString(16).padStart(64, '0')) };
+	}
 	if (remaining) {
 		record.sources.length = 1;
 		delete record.gitInputs;
@@ -200,6 +213,7 @@ function renderStart({ theme, counts, position, rules, personalRule, settings, m
 		checks.projectSettings = settings.state === 'moved' || settings.state === 'legacy' ? 'different' : settings.state;
 	}
 	if (record.projectMemory) { checks.memory = 'same'; }
+	if (attachments) { checks.builtIns = 'same'; }
 	if (record.personalRule && personalRule.state !== 'unknown') {
 		checks.personalRule = { state: personalRule.state, button: ui.checkPersonalRule };
 	}
@@ -207,14 +221,15 @@ function renderStart({ theme, counts, position, rules, personalRule, settings, m
 		checks.personal = { state: 'ready', button: ui.checkPersonal };
 		checks.sessions = { state: 'ready', button: ui.checkSessions };
 	}
-	const current = settings?.state === 'moved' ? { ...baseline, repository: 'b'.repeat(64) } : baseline;
+	const current = settings?.state === 'moved' ? { ...baseline, repository: 'b'.repeat(64) } : { ...baseline };
+	if (attachments) { delete current.untracked; }
 	const result = review.showResult(ui.body, record, { baseline: current, matches }, remaining !== 'failed', checks);
 	if (record.personalRule && personalRule.state !== 'ready' && result.personalRuleRow !== ui.body.querySelector('[data-part="personal-rule"]')) {
 		throw new Error('Missing personal rule result focus target');
 	}
 	ui.caption.textContent = baseline.tracked + ' 个跟踪文件';
 	ui.disclosure.hidden = !result.expected;
-	ui.panel.hidden = !!position || !!rules || !!personalRule || !!settings || !!remaining;
+	ui.panel.hidden = !!attachments || !!position || !!rules || !!personalRule || !!settings || !!remaining;
 	if (!ui.panel.hidden) {
 		if (!result.expected || !result.selectionRow) { throw new Error('Missing selection in review fixture'); }
 		result.selectionRow.append(ui.compareSelection);
@@ -351,6 +366,18 @@ export async function checkReviewLayout(page) {
 		}
 		await page.keyboard.press('Escape');
 		assert.equal(await dialog.isVisible(), false);
+		await dialog.evaluate(el => el.remove());
+	}
+	for (const theme of ['vs', 'vs-dark', 'hc-black']) {
+		await page.setViewportSize({ width: 600, height: 440 });
+		await page.evaluate(renderStart, { theme, counts: single, model: 'same', policy: 'same', attachments: true });
+		const dialog = page.locator('.studio-start-review');
+		assert.match(await dialog.innerText(), /有版本记录 1 \/ 2/);
+		assert.match(await dialog.innerText(), /指令和 24 项工具定义/);
+		assert.match(await dialog.innerText(), /历史问答未核验/);
+		assert.match(await dialog.innerText(), /未跟踪文件未纳入/);
+		await check('start-attachments-' + theme, dialog, ['h2', '[data-part="input-0"] > span', '[data-part="input-1"] > span', 'footer']);
+		await page.keyboard.press('Escape');
 		await dialog.evaluate(el => el.remove());
 	}
 	// Reuse identical coordinates and colors for a legacy record and a verified one.

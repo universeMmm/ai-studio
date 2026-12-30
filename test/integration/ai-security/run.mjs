@@ -21,8 +21,7 @@ const [{ URI }, { FileService }, { DiskFileSystemProvider }, { NullLogService },
 	'base/common/uri.js', 'platform/files/common/fileService.js', 'platform/files/node/diskFileSystemProvider.js', 'platform/log/common/log.js',
 	'platform/ai/browser/commandSandbox.js', 'platform/ai/node/commandSandbox.js', 'platform/ai/node/commandRunner.js',
 ].map(name => import(new URL(name, built).href)));
-// MXC intentionally includes TEMP in its readable tool paths. Use a new,
-// private fixture under the Windows profile for the out-of-workspace probe.
+// Keep the Windows probe under the user profile, outside the tool directories.
 const parent = process.platform === 'win32' ? homedir() : tmpdir();
 const directory = await realpath(await mkdtemp(join(parent, `ai-security-$(invalid)' space-`)));
 const fixtureHome = join(directory, 'home'), workspace = join(fixtureHome, 'workspace');
@@ -34,6 +33,7 @@ globalThis.vscode = { ipcRenderer: { async invoke(channel) {
 	assert.equal(channel, 'vscode:ai-studio:sandboxContext');
 	const context = await createAICommandSandboxContext(repo, fixtureHome, directory);
 	contexts.push(context);
+	if (context.windowsLaunch) { report.windowsLaunch = context.windowsLaunch; }
 	if (process.platform === 'linux') {
 		assert.match(context.tempDir, /^\/[\w./-]+$/);
 		assert.ok(Buffer.byteLength(join(context.tempDir, 'claude-socks-0123456789abcdef.sock')) < 108);
@@ -61,7 +61,7 @@ async function run(script, readOnly = false, signal = new AbortController().sign
 				const runner = join(repo, 'node_modules', '@microsoft', 'mxc-sdk', 'bin', process.arch, 'wxc-exec.exe');
 				report.launchDiagnostics = {
 					shellPresent: existsSync(executable), cwdPresent: existsSync(config.process.cwd), schema: config.version,
-					explicitContainer: config.processContainer?.name === config.containerId,
+					explicitContainer: (config.processContainer ?? config.appContainer)?.name === config.containerId,
 					workspaceWritable: config.filesystem.readwritePaths.some(p => p.toLowerCase() === workspace.toLowerCase()),
 					nodePresent: existsSync(process.execPath), network: config.network.defaultPolicy,
 				};
@@ -76,7 +76,8 @@ async function run(script, readOnly = false, signal = new AbortController().sign
 					const probe = join(context.tempDir, label + '.json');
 					const containerId = 'ai-studio-' + randomUUID();
 					await writeFile(probe, JSON.stringify({ ...config, containerId,
-						processContainer: { ...config.processContainer, name: containerId },
+						...(config.appContainer ? { appContainer: { ...config.appContainer, name: containerId } }
+							: { processContainer: { ...config.processContainer, name: containerId } }),
 						process: { ...config.process, commandLine, cwd } }), { flag: 'wx' });
 					const check = await runAICommand({ command: runner, args: [probe], cwd: workspace, timeout: 10000 }, signal);
 					report.launchDiagnostics[label] = { exitCode: check.exitCode, code: /0x[0-9A-F]{8}/i.exec(check.stderr)?.[0] };
@@ -169,6 +170,10 @@ try {
 } catch (error) {
 	report.error = error instanceof Error ? error.message : String(error);
 	process.exitCode = 1;
+	if (report.windowsLaunch?.reason === 'launch') {
+		const { diagnoseWindowsLaunch } = await import('./windows-launch.mjs');
+		report.startupDiagnostics = await diagnoseWindowsLaunch(contexts.at(-1)).catch(() => ({ error: 'Diagnostics unavailable' }));
+	}
 } finally {
 	if (server) { await new Promise(resolve => server.close(resolve)); }
 	globalThis.vscode = originalBridge; files.dispose(); disk.dispose();

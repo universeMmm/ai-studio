@@ -19,6 +19,43 @@ async function checkApprovalRequired(page, command) {
 	assert.equal(result.outcome, 'denied');
 	assert.equal(result.text, '[REQUIRES_APPROVAL] Command: ' + command);
 }
+// Run only after the desktop itself rejected startup. No injected policy,
+// fake command status or replacement IPC handler is involved.
+async function verifyBlockedTask(page) {
+	const result = await page.evaluate(async () => {
+		const base = location.href.split('/out/')[0] + '/out/vs/';
+		const [contributions, tools, tasks, files, log, diffs, index, markers, workspaces, config] = await Promise.all([
+			'workbench/common/contributions.js', 'platform/ai/browser/toolExecutor.js', 'platform/ai/common/taskManager.js',
+			'platform/files/common/files.js', 'platform/log/common/log.js', 'platform/ai/common/diffRecorder.js', 'platform/ai/browser/aiIndexService.js',
+			'platform/markers/common/markers.js', 'platform/workspace/common/workspace.js', 'platform/configuration/common/configuration.js',
+		].map(name => import(base + name)));
+		const manager = new tasks.TaskManager();
+		const executor = contributions.WorkbenchContributionsRegistry.INSTANCE.instantiationService.invokeFunction(a => new tools.ToolExecutor(
+			a.get(files.IFileService), a.get(log.ILogService), a.get(diffs.IDiffRecorder), a.get(index.IAIIndexService), a.get(markers.IMarkerService),
+			a.get(workspaces.IWorkspaceContextService), a.get(config.IConfigurationService), undefined, manager));
+		const edit = await executor.executeCall('write_file', { path: 'result.txt', content: 'retained' });
+		if (edit.outcome !== 'success') { throw new Error('Initial fixture edit failed'); }
+		const test = manager.create('Run tests', 'Review results');
+		const independent = manager.create('Summarize changes', '');
+		const dependent = manager.create('Report test results', '', undefined, [], [test.id]);
+		manager.update(test.id, { status: 'in_progress' });
+		const attempt = await executor.executeCall('run_command', { command: 'npm test', taskId: test.id }, undefined, async () => true);
+		const forced = await executor.executeCall('TaskUpdate', { id: test.id, status: 'completed' });
+		const blocked = await executor.executeCall('run_command', { command: 'pwd', taskId: dependent.id });
+		const read = await executor.executeCall('read_file', { path: 'result.txt' });
+		if (read.outcome !== 'success' || !read.text.includes('retained')) { throw new Error('Retained fixture unavailable'); }
+		await executor.executeCall('TaskUpdate', { id: independent.id, status: 'completed', description: 'result.txt' });
+		return { code: attempt.code, message: attempt.text, blocked: blocked.outcome, forced: forced.outcome,
+			recorded: tasks.taskCommandBlock(test)?.message === attempt.text, states: [test.status, dependent.status, independent.status] };
+	});
+	assert.equal(result.code, 'studio.commandNotRun');
+	assert.match(result.message, /测试未运行.+/);
+	assert.equal(result.recorded, true);
+	assert.deepEqual([result.blocked, result.forced], ['denied', 'error']);
+	assert.deepEqual(result.states, ['pending', 'pending', 'completed']);
+	assert.equal(await fs.readFile(path.join(workspace, 'result.txt'), 'utf8'), 'retained');
+	report.unavailableTask = result;
+}
 let app;
 try {
 	await fs.mkdir(workspace); await fs.mkdir(path.join(profile, 'User'), { recursive: true });
@@ -60,22 +97,29 @@ try {
 	});
 	report.checks.ephemeralMigrationPreservesRecovery = true;
 	const pwd = await page.evaluate(() => window.securityFixture.createTool().executeCall('run_command', { command: 'pwd' }));
-	assert.equal(pwd.outcome, 'success', 'Sandbox IPC failed: ' + pwd.text);
-	report.checks.sandboxViaDesktopIpc = true;
+	if (pwd.code === 'studio.commandNotRun') {
+		report.blocked = pwd.text;
+		await verifyBlockedTask(page);
+	} else {
+		assert.equal(pwd.outcome, 'success', 'Sandbox IPC failed: ' + pwd.text);
+		report.checks.sandboxViaDesktopIpc = true;
+	}
 	await checkApprovalRequired(page, 'git status');
 	report.checks.externalCommandApproval = true;
-	await page.evaluate(async () => {
-		const f = window.securityFixture;
-		await f.config.updateValue('ai.commandApproval', 'all', f.target);
-		const tool = f.createTool();
-		let approvals = 0;
-		const repeat = () => tool.executeCall('run_command', { command: 'echo approval-fixture' }, undefined, async () => ++approvals === 1);
-		const first = await repeat();
-		if (first.outcome !== 'success' || first.text.trim() !== 'approval-fixture') { throw new Error('Approved IPC command failed: ' + first.text); }
-		const second = await repeat();
-		if (approvals !== 2 || second.outcome !== 'denied' || !second.text.includes('declined')) { throw new Error('Approval must not carry over to repeated commands'); }
-	});
-	report.checks.perCommandApproval = true;
+	if (!report.blocked) {
+		await page.evaluate(async () => {
+			const f = window.securityFixture;
+			await f.config.updateValue('ai.commandApproval', 'all', f.target);
+			const tool = f.createTool();
+			let approvals = 0;
+			const repeat = () => tool.executeCall('run_command', { command: 'echo approval-fixture' }, undefined, async () => ++approvals === 1);
+			const first = await repeat();
+			if (first.outcome !== 'success' || first.text.trim() !== 'approval-fixture') { throw new Error('Approved IPC command failed: ' + first.text); }
+			const second = await repeat();
+			if (approvals !== 2 || second.outcome !== 'denied' || !second.text.includes('declined')) { throw new Error('Approval must not carry over to repeated commands'); }
+		});
+		report.checks.perCommandApproval = true;
+	}
 	await page.evaluate(async () => {
 		const f = window.securityFixture;
 		await f.config.updateValue('ai.commandSandbox', 'off', f.target);
@@ -105,7 +149,8 @@ try {
 	});
 	assert.ok(!(await fs.readFile(path.join(profile, 'User', 'settings.json'), 'utf8')).includes('synthetic-secure-key'));
 	report.checks.newCredentialAbsentFromSettings = true;
-	report.pass = true;
+	report.pass = !report.blocked;
+	if (report.blocked) { process.exitCode = 1; }
 } catch (error) {
 	report.error = error instanceof Error ? error.message : String(error); process.exitCode = 1;
 } finally {

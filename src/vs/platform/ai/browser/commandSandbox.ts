@@ -3,11 +3,9 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { encodeBase64, VSBuffer } from '../../../base/common/buffer.js';
 import { Event } from '../../../base/common/event.js';
 import { OperatingSystem } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
-import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
 import type { IFileService } from '../../files/common/files.js';
 import type { ILogService } from '../../log/common/log.js';
@@ -16,6 +14,7 @@ import { TerminalSandboxEngine } from '../../sandbox/common/terminalSandboxEngin
 import { WindowsMxcTerminalSandboxRuntime } from '../../sandbox/common/terminalSandboxMxcRuntime.js';
 import type { AICommandSandboxContext } from '../common/commandSandbox.js';
 import { getAIStudioIpcRenderer } from '../common/desktopIpc.js';
+import { windowsCommandConfig } from '../common/windowsCommandSandbox.js';
 
 /** Only emitted before handing a command to the runner. Never infer this from stderr. */
 export class CommandSandboxUnavailableError extends Error { }
@@ -32,34 +31,11 @@ export async function withAICommandSandbox<T>(command: string, cwd: string, root
 	const temp = URI.file(context.tempDir);
 	const windows = context.os === OperatingSystem.Windows;
 	const runtime = new WindowsMxcTerminalSandboxRuntime();
-	// MXC currently exposes network-enabled setup; retain a block-by-default network policy.
-	const createWindowsConfig = runtime.createConfig.bind(runtime);
-	const containerId = 'ai-studio-' + generateUuid();
-	runtime.createConfig = options => {
-		// MXC launches an executable, not a shell expression. Encode the script as UTF-16LE
-		// so quotes and metacharacters remain inside the sandboxed PowerShell process.
-		const bytes = new Uint8Array(options.command.length * 2);
-		const view = new DataView(bytes.buffer);
-		for (let i = 0; i < options.command.length; i++) { view.setUint16(i * 2, options.command.charCodeAt(i), true); }
-		// Pass the system executable as the first token, without introducing
-		// literal quote characters for a path that needs no escaping.
-		const executable = /\s/.test(context.shell) ? `"${context.shell}"` : context.shell;
-		const commandLine = `${executable} -NoProfile -NonInteractive -EncodedCommand ${encodeBase64(VSBuffer.wrap(bytes))}`;
-		// Match the process policy produced by our pinned MXC SDK for
-		// Windows. The legacy 0.4 terminal config can pass its OS check but
-		// fail to create even a system process on build 26100. No network
-		// capability, interactive desktop or uncontained retry is permitted.
-		const config = createWindowsConfig({ ...options, command: commandLine, allowNetwork: false });
-		return {
-			...config, version: '0.5.0-alpha', containerId,
-			processContainer: {
-				name: containerId, leastPrivilege: false, capabilities: [],
-				ui: { isolation: 'container', desktopSystemControl: false, systemSettings: 'none', ime: false },
-			},
-			network: { defaultPolicy: 'block', enforcementMode: 'capabilities' },
-			ui: { ...config.ui, disable: true },
-		};
-	};
+	const launch = context.windowsLaunch;
+	if (windows && launch?.ready) {
+		const create = runtime.createConfig.bind(runtime);
+		runtime.createConfig = options => windowsCommandConfig(create({ ...options, allowNetwork: false }), context.shell, launch.version);
+	}
 	const engine = new TerminalSandboxEngine({
 		getOS: async () => context.os,
 		getRuntimeInfo: async () => ({ appRoot: context.appRoot, execPath: context.execPath, runAsNode: true, arch: context.arch }),
@@ -90,6 +66,13 @@ export async function withAICommandSandbox<T>(command: string, cwd: string, root
 	let dispatched = false;
 	try {
 		signal?.throwIfAborted();
+		if (windows && !launch?.ready) {
+			throw new CommandSandboxUnavailableError(launch?.reason === 'unsupported'
+				? localize('studio.sandbox.windowsBuild', '此 Windows 版本不支持随附的 MXC 命令沙箱')
+				: launch?.reason === 'missing'
+					? localize('studio.sandbox.windowsFiles', '找不到 Windows 沙箱运行程序或系统 PowerShell')
+					: localize('studio.sandbox.windowsStart', 'Windows 沙箱未能启动隔离的 PowerShell{0}', launch?.code ? ' (' + launch.code + ')' : ''));
+		}
 		const check = await engine.checkForSandboxingPrereqs();
 		if (!check.enabled || check.failedCheck || !check.sandboxConfigPath) {
 			throw new CommandSandboxUnavailableError(check.missingDependencies?.length

@@ -40,12 +40,16 @@ export interface AttemptInspection {
 	readonly source: TurnBaseline;
 	readonly targetRevision: string;
 	readonly target: AttemptEvidence['target'];
+	/** Trusted observation: every input, ID, mode and index entry is still
+	 * identical. Only contents of the single authorized target may differ. */
+	readonly onlyTargetEdited?: true;
 	readonly A: Location;
 	readonly B: Location;
 }
 
 export interface AttemptPreview {
 	readonly id: string;
+	readonly requiresReview?: 'dirty' | 'changed';
 	readonly side: AttemptSide;
 }
 
@@ -71,6 +75,9 @@ export interface AttemptSessionHost {
 	/** Revalidate identity, editor state, permissions and expected versions inside the protected write.
 	 * Return conflict only if nothing was written. Unknown or partial effects must be incomplete. */
 	apply(proposal: AttemptProposal): Promise<CommitResult>;
+	/** Never fall back to apply. The user must confirm a new diff based on
+	 * the live file or draft, with version checks inside the write. */
+	reviewAndApply?(proposal: AttemptProposal): Promise<CommitResult>;
 	/** Restore only the actual bytes written by apply, under the same protected version checks.
 	 * A conflict means no effects. Never retry an indeterminate restore. */
 	undo?(proposal: AttemptProposal): Promise<UndoResult>;
@@ -190,13 +197,21 @@ export class AttemptSession {
 		const generation = this.generation;
 		const state = await this.host.inspect(structuredClone({ A: A.run, B: B.run }));
 		if (generation !== this.generation) { return undefined; }
+		const before = A.run.source;
+		const requiresReview = this.host.reviewAndApply && state.onlyTargetEdited === true
+			&& (state.target === 'dirty' || state.target === 'changed') && digest(state.targetRevision)
+			&& isAttemptBaseline(state.source) && state.source.repository === before.repository
+			&& state.source.commit === before.commit && state.source.index === before.index
+			&& state.source.sourceIdentity === before.sourceIdentity && state.source.tracked === before.tracked
+			&& state.source.staged === before.staged ? state.target : undefined;
 		const current = (entry: RecordEntry): AttemptEvidence => {
 			const { run, evidence } = entry;
 			const live = state[run.side];
 			const baseline = isAttemptBaseline(live.baseline) ? live.baseline : undefined;
-			const target = !equals(state.source, run.source) || state.targetRevision !== run.targetRevision ? 'changed'
-				: !baseline ? 'unknown'
-					: live.runId !== run.runId || baseline.repository !== run.start.repository || live.permissions !== run.inputs.permissions ? 'revoked' : state.target;
+			const target = !baseline ? 'unknown'
+				: live.runId !== run.runId || baseline.repository !== run.start.repository || live.permissions !== run.inputs.permissions ? 'revoked'
+					: requiresReview ? 'current'
+						: !equals(state.source, run.source) || state.targetRevision !== run.targetRevision ? 'changed' : state.target;
 			// These proposals edit saved files, not HEAD or the prepared index.
 			// A file revision alone cannot detect a restage or a moved ref.
 			const changed = baseline && (baseline.commit !== run.start.commit || baseline.index !== run.start.index
@@ -214,7 +229,7 @@ export class AttemptSession {
 		if (result.comparable && !this.compared) {
 			this.compared = structuredClone({ A: state.A.baseline, B: state.B.baseline });
 		}
-		return result;
+		return requiresReview ? { ...result, requiresReview } : result;
 	}
 
 	async compare(): Promise<AttemptComparison | undefined> {
@@ -248,7 +263,7 @@ export class AttemptSession {
 			const verified = await this.inspect();
 			if (this.generation !== generation || !verified?.preview[side]) { return undefined; }
 			this.ticket = proposal;
-			return { id: proposal.id, side };
+			return { id: proposal.id, side, ...(verified.requiresReview && { requiresReview: verified.requiresReview }) };
 		} catch { return undefined; }
 		finally { this.confirmation = undefined; release(); }
 	}
@@ -265,7 +280,9 @@ export class AttemptSession {
 			const result = await this.inspect();
 			if (this.generation !== generation || !result?.preview[proposal.side]) { return 'conflict'; }
 			this.outcome = { side: proposal.side, status: 'applying' };
-			const status = await this.host.apply(structuredClone(proposal));
+			const status = result.requiresReview
+				? await this.host.reviewAndApply?.(structuredClone(proposal)) ?? 'conflict'
+				: await this.host.apply(structuredClone(proposal));
 			if (status === 'conflict') { this.outcome = undefined; return status; }
 			this.outcome.status = status === 'applied' ? 'applied' : 'incomplete';
 			if (status === 'applied') { this.applied = proposal; }

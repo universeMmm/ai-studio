@@ -12,11 +12,13 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pagingComparison as example } from '../../../out/vs/platform/ai/common/pagingComparison.js';
 import { launchDesktop } from '../ai-index/desktop.mjs';
+import { exerciseTurn, prepareTurn, turnReply } from './turnComparison.mjs';
 
+const turn = process.argv.includes('--turn');
 const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'paging-')));
 const owner = await fs.lstat(temporary);
-const workspace = path.join(temporary, 'untouched'), profile = path.join(temporary, 'profile'), runtime = path.join(temporary, 'tmp');
-const evidence = path.resolve('.build/ai-comparison/rerun');
+const workspace = path.join(temporary, turn ? '项目 source' : 'untouched'), profile = path.join(temporary, 'profile'), runtime = path.join(temporary, 'tmp');
+const evidence = path.resolve('.build/ai-comparison', turn ? 'turn' : 'rerun');
 const report = { platform: process.platform, arch: process.arch, model: 'loopback fixture', approvals: [], requests: [], checks: [], screenshots: [], errors: [] };
 const outside = 'Private text outside the paging example';
 // Deliberately different bytes from the offline exhibit, with the same two outcomes.
@@ -41,9 +43,22 @@ const server = http.createServer(async (req, res) => {
 		const chunks = [];
 		for await (const chunk of req) { chunks.push(chunk); }
 		const raw = Buffer.concat(chunks).toString();
-		assert.ok(!raw.includes(outside) && !raw.includes(temporary));
+		assert.ok(!raw.includes(outside));
 		const body = JSON.parse(raw);
 		assert.equal(body.model, 'gpt-5.2');
+		if (turn && side === 'initial') {
+			assert.ok(body.messages.at(-1).content.includes(example.question));
+			assert.ok(body.messages.at(-1).content.includes(selection(example.before, 'A')));
+			assert.ok(!raw.includes('items.slice('));
+			report.requests.push(side);
+			res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+			res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: turnReply }, finish_reason: null }] }) + '\n\n');
+			res.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+			return;
+		}
+		// Ordinary chat labels an explicit file attachment with its absolute path.
+		// Fresh attempts must only transmit the relative path in the approved preview.
+		assert.ok(!raw.includes(temporary) && !raw.includes(path.basename(temporary)));
 		assert.equal(body.tools, undefined);
 		assert.deepEqual(body.messages.map(m => m.role), ['system', 'user']);
 		assert.equal(body.messages[0].content, expectedSystem);
@@ -69,7 +84,8 @@ const server = http.createServer(async (req, res) => {
 
 async function launch() {
 	await fs.mkdir(workspace);
-	await fs.writeFile(path.join(workspace, 'local.txt'), outside);
+	if (turn) { await prepareTurn(workspace, outside); }
+	else { await fs.writeFile(path.join(workspace, 'local.txt'), outside); }
 	await fs.mkdir(runtime);
 	server.listen(0, '127.0.0.1');
 	await once(server, 'listening');
@@ -81,7 +97,7 @@ async function launch() {
 		'ai.modelId': model.modelId, 'ai.modelName': 'Fixture', 'ai.apiType': model.apiType, 'ai.apiBase': endpoint, 'ai.keylessEndpoint': keylessEndpoint,
 		'security.workspace.trust.enabled': false, 'telemetry.telemetryLevel': 'off', 'update.mode': 'none', 'ai.index.enabled': false,
 		'extensions.autoUpdate': false, 'extensions.autoCheckUpdates': false, 'git.enabled': false,
-		'window.autoDetectColorScheme': false, 'workbench.reduceMotion': 'on',
+		'window.autoDetectColorScheme': false, 'workbench.colorTheme': 'Studio Light', 'workbench.reduceMotion': 'on',
 	}));
 	await fs.writeFile(path.join(profile, 'User/chatLanguageModels.json'), JSON.stringify([{ vendor: 'ai-studio', name: 'Fixture', settings: { Fixture: model } }]));
 	const previous = process.env.TMPDIR;
@@ -101,11 +117,12 @@ async function launch() {
 }
 
 async function size(width, height, theme) {
-	await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows().find(win => win.isVisible()).setContentSize(w, h), [width, height]);
+	const window = await app.browserWindow(page);
+	await window.evaluate((win, [w, h]) => win.setContentSize(w, h), [width, height]);
 	await page.waitForFunction(w => Math.abs(innerWidth - w) < 2, width);
 	const toggle = page.locator('.studio-theme-button[data-target-theme=' + theme + ']');
 	if (await toggle.count()) { await toggle.click(); }
-	await page.locator('.monaco-workbench.studio-' + theme).waitFor();
+	await page.locator('.monaco-workbench.studio-' + theme + ' .studio-theme-button[data-theme=' + theme + ']:not([aria-busy])').waitFor();
 }
 async function capture(name) {
 	await page.mouse.move(0, 0);
@@ -338,14 +355,20 @@ async function exercise() {
 await fs.mkdir(evidence, { recursive: true });
 try {
 	await launch();
-	await exercise();
+	if (turn) {
+		await exerciseTurn({ page, workspace, report, proposal, selection, size, capture, expect: (side, preview, system) => {
+			assert.equal(expected, undefined);
+			expected = { side, preview };
+			expectedSystem = system;
+		} });
+	} else { await exercise(); }
 	assert.ifError(failure);
 	assert.deepEqual(report.errors, []);
 	report.passed = true;
 	console.log(JSON.stringify(report, null, 2));
 } catch (error) {
 	if (page && !page.isClosed()) {
-		report.status = await page.locator('.paging-status:visible, .compare-status:visible, .compare-warning:visible').allTextContents().catch(() => []);
+		report.status = await page.locator('.paging-status:visible, .compare-status:visible, .compare-warning:visible, .studio-start-stale:visible, .studio-selection-difference:visible').allTextContents().catch(() => []);
 		console.error(report.status);
 		await capture('error').catch(() => {});
 	}

@@ -1795,7 +1795,11 @@ async function branches() {
 	};
 	const resize = async (width, height) => {
 		await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows().find(window => window.isVisible()).setContentSize(w, h), [width, height]);
-		await page.waitForFunction(w => Math.abs(innerWidth - w) < 2, width);
+		await page.waitForFunction(([w, h]) => Math.abs(innerWidth - w) < 2 && Math.abs(innerHeight - h) < 2, [width, height]);
+		await page.evaluate(async () => {
+			await document.fonts.ready;
+			await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+		});
 	};
 	const inspectNarrow = async (dialog, name) => {
 		await resize(600, 440);
@@ -2330,6 +2334,7 @@ async function branches() {
 		assert.equal(await dialog.locator('.studio-start-inspect:visible').count(), 0);
 		if (capture) {
 			await resize(600, 440);
+			await screenshot('start-review-mixed-600');
 			assert.ok(await dialog.evaluate(el => {
 				const header = el.querySelector('header').getBoundingClientRect();
 				const title = el.querySelector('h2').getBoundingClientRect();
@@ -2341,7 +2346,6 @@ async function branches() {
 					&& title.top >= header.bottom && first.top >= title.bottom && first.bottom <= second.top
 					&& second.bottom <= footer.top && footer.bottom <= bounds.bottom && bounds.bottom <= innerHeight;
 			}), 'Title, both mixed attachments and footer must be readable without scrolling at 600 x 440');
-			await screenshot('start-review-mixed-600');
 			await resize(1250, 800);
 		}
 		await page.keyboard.press('Escape');

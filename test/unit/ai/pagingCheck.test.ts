@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { OperatingSystem } from '../../../src/vs/base/common/platform.js';
 import { URI } from '../../../src/vs/base/common/uri.js';
-import { pagingRunCommand, runPagingCheck } from '../../../src/vs/platform/ai/browser/pagingCheck.js';
+import { fixedCheckCommand, pagingRunCommand, runPagingCheck, runTurnCheck, turnCheckCommand } from '../../../src/vs/platform/ai/browser/pagingCheck.js';
 import type { AICommandSandboxContext } from '../../../src/vs/platform/ai/common/commandSandbox.js';
 import type { AIStudioCommandResult, AIStudioIpcRenderer } from '../../../src/vs/platform/ai/common/desktopIpc.js';
 import { pagingComparison } from '../../../src/vs/platform/ai/common/pagingComparison.js';
@@ -72,6 +72,11 @@ suite('Sandboxed paging case checks', () => {
 		provider.dispose();
 	});
 
+	test('Windows PowerShell 5.1 gets no chain operator and propagates the node exit status', () => {
+		assert.equal(fixedCheckCommand(true, true), 'node --version; if ($LASTEXITCODE -ne 0) { exit 1 }; node --test --test-reporter=tap; exit $LASTEXITCODE');
+		assert.equal(fixedCheckCommand(false, true), 'node --version; if ($LASTEXITCODE -ne 0) { exit 1 }; node --test --test-reporter=tap test/page.test.mjs; exit $LASTEXITCODE');
+	});
+
 	test('dispatches only the fixed test command in a read-only sandbox without network or sibling access', async () => {
 		let config: { network: { allowedDomains: string[] }; filesystem: { allowRead: string[]; denyRead: string[]; denyWrite: string[] } } | undefined;
 		execute = async options => {
@@ -83,7 +88,7 @@ suite('Sandboxed paging case checks', () => {
 		assert.equal(calls.length, 1);
 		const { args, command, shell, cwd, timeout, maxBuffer, requireUtf8 } = calls[0];
 		assert.equal(command, context.shell);
-		assert.equal(pagingRunCommand, 'node --version && node --test --test-reporter=tap test/page.test.mjs');
+		assert.equal(fixedCheckCommand(false, false), 'node --version && node --test --test-reporter=tap test/page.test.mjs');
 		assert.ok(args?.[1].includes('sandbox-runtime') && args[1].includes(pagingRunCommand));
 		assert.equal(cwd, root.fsPath);
 		assert.equal(shell, false);
@@ -93,6 +98,28 @@ suite('Sandboxed paging case checks', () => {
 		assert.ok(config?.filesystem.denyRead.includes(sibling.fsPath));
 		assert.ok(config?.filesystem.denyWrite.includes(root.fsPath));
 		assert.equal(await files.exists(URI.file(context.tempDir)), false);
+	});
+
+	test('runs the fixed project command and exposes only stable local case IDs and short labels', async () => {
+		const project = () => runTurnCheck(root.fsPath, [sibling], files, log, abort.signal);
+		const report = (failures: number) => tap(failures).replaceAll('case-1', '拒绝空选区').replaceAll('case-2', 'page 2').replaceAll('case-3', 'page 3');
+		execute = async () => ({ stdout: report(2), stderr: '', exitCode: 1 });
+		const first = await project();
+		assert.ok(first.status === 'completed');
+		assert.equal(fixedCheckCommand(true, false), 'node --version && node --test --test-reporter=tap');
+		assert.ok(calls[0].args?.[1].includes(turnCheckCommand));
+		assert.deepEqual(first.failed.map(key => first.names?.[key]), ['拒绝空选区', 'page 2']);
+		assert.match(first.passed[0], /^[0-9a-f]{64}$/);
+		assert.doesNotMatch(first.output, /diagnostic|private/);
+		execute = async () => ({ stdout: report(0), stderr: '', exitCode: 0 });
+		const next = await project();
+		assert.ok(next.status === 'completed');
+		assert.deepEqual(next.names, first.names);
+		assert.deepEqual(next.passed, [...first.failed, ...first.passed]);
+		for (const label of ['page 3', 'skip # SKIP', '../pass', 'a\nb', 'C:\\fixture', 'A'.repeat(121)]) {
+			execute = async () => ({ stdout: report(0).replaceAll('page 2', label), stderr: '', exitCode: 0 });
+			assert.equal((await project()).status, 'notRun', label);
+		}
 	});
 
 	test('verifies failed and passing reports while dropping diagnostics and absolute paths', async () => {

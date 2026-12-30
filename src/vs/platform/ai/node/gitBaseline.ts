@@ -12,6 +12,9 @@ import { maxBaselineEntries as maxEntries, type GitBaseline, type GitBaselineFai
 import { canMatchGitInputPath, encodeAttachmentPrefix, type GitInputCapture, type GitInputMatch, type GitInputQuery, gitInputPrefixVersionKey, isGitInputCursorInText, isGitInputQueryList, maxGitInputPrefixBytes, selectGitInput } from '../common/gitInput.js';
 import { isSensitiveFile } from '../common/sensitiveFiles.js';
 import type { TurnContents } from '../common/turnContents.js';
+import { isWindowsFileRelative, isWindowsFileRoot } from '../common/windowsFilePath.js';
+import { readNativeAIFile } from './nativeFile.js';
+import { sameCheckoutPath, windowsGitDirectories, WindowsGitError, windowsGitInstallation, withWindowsGitDirectories } from './windowsGit.js';
 import type { LocalFileScope } from './worktreeGrants.js';
 
 export interface LinkedGitDirectory {
@@ -20,11 +23,14 @@ export interface LinkedGitDirectory {
 }
 
 type Scope = Pick<LocalFileScope, 'roots' | 'isCurrent'> & {
+	/** Absolute application path supplied by the main process, never by IPC. */
+	readonly helper?: string;
 	/** Main-process registration lookup only. Never accept gitdir paths over IPC. */
 	linkedDirectory?(): Promise<LinkedGitDirectory | undefined>;
 	/** Host-only comparison during checkout preparation. Do not persist names or modes. */
 	readonly expectedModes?: ReadonlyMap<string, number>;
 };
+const windows = process.platform === 'win32';
 const maxListing = 1024 * 1024;
 const maxFile = 4 * 1024 * 1024;
 const maxBytes = 32 * 1024 * 1024;
@@ -103,7 +109,7 @@ function records(raw: string): string[] {
 function validatePath(path: string): void {
 	const parts = path.split('/');
 	if (isSensitiveFile(path) || parts.some(part => part.toLowerCase() === '.ai-studio')) { reject('sensitive'); }
-	if (parts.length > 64 || parts.some(part => !part || part === '.' || part === '..' || /[\\:\x00-\x1f]/.test(part))) {
+	if (windows && !isWindowsFileRelative(path) || parts.length > 64 || parts.some(part => !part || part === '.' || part === '..' || /[\\:\x00-\x1f]/.test(part))) {
 		reject('unsafe');
 	}
 }
@@ -128,15 +134,16 @@ function files(raw: string, index: boolean, oidLength: number): Map<string, stri
 /** Internal plumbing only. Callers supply fixed Git operations, never shell commands. */
 export async function runCheckoutGit(root: string, signal: AbortSignal, args: string[], input?: string, linked?: LinkedGitDirectory): Promise<string> {
 	const configOnly = args[0] === 'config';
+	const { git, env } = windows ? await windowsGitInstallation() : { git: '/usr/bin/git', env: { PATH: '/usr/bin:/bin' } };
 	const output = await new Promise<Buffer>((resolve, fail) => {
-		const child = execFile('/usr/bin/git', ['--no-pager', '--no-optional-locks', '--no-replace-objects',
+		const child = execFile(git, ['--no-pager', '--no-optional-locks', '--no-replace-objects',
 			'-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.untrackedCache=false',
 			'-c', 'core.attributesFile=/dev/null', '-c', 'core.excludesFile=/dev/null', '-c', 'submodule.recurse=false',
 			'-c', 'protocol.allow=never', ...args], {
-			cwd: configOnly ? '/' : root, shell: false, encoding: 'buffer', signal,
+			cwd: configOnly ? dirname(git) : root, shell: false, windowsHide: true, encoding: 'buffer', signal,
 			maxBuffer: maxListing, killSignal: 'SIGKILL',
 			env: {
-				PATH: '/usr/bin:/bin', LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+				...env, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
 				GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_ATTR_NOSYSTEM: '1',
 				...(!configOnly && { GIT_DIR: linked?.admin ?? join(root, '.git'), GIT_WORK_TREE: root }),
 				...(!configOnly && linked && { GIT_COMMON_DIR: linked.common }),
@@ -218,7 +225,7 @@ class Checkout {
 	private async repository(expectedRepository?: string): Promise<string> {
 		this.check();
 		const workspace = await entry(this.root);
-		if (!workspace?.isDirectory() || await realpath(this.root) !== this.root) { reject('scope'); }
+		if (!workspace?.isDirectory() || !sameCheckoutPath(await realpath(this.root), this.root)) { reject('scope'); }
 		const local = join(this.root, '.git');
 		const marker = await entry(local);
 		if (!marker) { reject('notRepository'); }
@@ -232,7 +239,9 @@ class Checkout {
 		const admin = this.linked?.admin ?? local;
 		const directory = this.linked ? await entry(admin) : marker;
 		if (!directory) { reject('notRepository'); }
-		if (!directory.isDirectory() || directory.uid !== BigInt(process.getuid!()) || directory.mode & 0o022n) { reject('unsafe'); }
+		// The Windows guard verifies NTFS ownership and write grants while
+		// holding the directory. POSIX permissions there are synthetic.
+		if (!directory.isDirectory() || !windows && (directory.uid !== BigInt(process.getuid!()) || directory.mode & 0o022n)) { reject('unsafe'); }
 		// Bind a review to the original checkout before inspecting its metadata
 		// or allowing Git to enumerate a different project's files.
 		const repository = digest([this.root, identity(workspace), identity(directory)].join('\0'));
@@ -241,15 +250,17 @@ class Checkout {
 		// the private administrative directory. Never read the source index.
 		if (this.linked) {
 			const common = await entry(git);
-			if (!common?.isDirectory() || common.uid !== directory.uid || common.mode & 0o022n) { reject('unsafe'); }
+			if (!common?.isDirectory() || !windows && (common.uid !== directory.uid || common.mode & 0o022n)) { reject('unsafe'); }
 		}
 		for (const path of ['objects', 'refs', 'info', 'objects/info', 'HEAD', 'index', 'config', 'packed-refs', 'info/exclude']) {
 			this.check();
-			const info = await entry(join(path === 'HEAD' || path === 'index' ? admin : git, path));
+			const target = join(path === 'HEAD' || path === 'index' ? admin : git, path);
+			const info = await entry(target);
 			if (!info && ['objects', 'refs', 'HEAD', 'config'].includes(path)) { reject('notRepository'); }
 			if (!info) { continue; }
 			const folder = ['objects', 'refs', 'info', 'objects/info'].includes(path);
 			if (folder ? !info.isDirectory() : !info.isFile() || info.nlink !== 1n) { reject('unsafe'); }
+			if (windows && !sameCheckoutPath(await realpath(target), target)) { reject('unsafe'); }
 			if (!folder && info.size > BigInt(maxListing)) { reject('tooLarge'); }
 		}
 		// Git can freshen shared index timestamps even during an index read.
@@ -297,17 +308,46 @@ class Checkout {
 			if (i < parts.length - 1) {
 				if (!info.isDirectory()) { reject('unsafe'); }
 			} else {
-				if (!info.isFile() || info.nlink !== 1n || await realpath(target) !== target) { reject('unsafe'); }
+				if (!info.isFile() || info.nlink !== 1n || !sameCheckoutPath(await realpath(target), target)) { reject('unsafe'); }
 				return info;
 			}
 		}
 		reject('unsafe');
 	}
 
-	private async saved(path: string, info: BigIntStats, oidLength: number, requested: boolean) {
+	/** Git for Windows preserves the executable bit in the index. Read
+	 * through the same handle-relative NTFS helper as ordinary file tools,
+	 * never through an unguarded emulation of O_NOFOLLOW. */
+	private async windowsSaved(path: string, info: BigIntStats, oidLength: number, requested: boolean, indexed: string) {
+		if (!this.scope.helper) { reject('unsupported'); }
+		const file = await readNativeAIFile(this.root, path, Number(info.size), this.signal, this.scope.helper);
+		if (!file.ok) { reject(file.reason === 'unsupported' ? 'unsupported' : file.reason === 'invalidTarget' ? 'unsafe' : 'changed'); }
+		const bytes = Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength);
+		let retained = false;
+		try {
+			this.check();
+			const after = await this.inspect(path);
+			if (info.size !== BigInt(bytes.length) || !after || version(info) !== version(after)) { reject('changed'); }
+			const mode = indexed.slice(0, 7);
+			const blob = createHash(oidLength === 40 ? 'sha1' : 'sha256').update('blob ' + info.size + '\0').update(bytes).digest('hex');
+			const raw = createHash('sha256').update(bytes).digest('hex');
+			if (this.options?.snapshot) {
+				// Do not make a writable copy of a read-only source.
+				if (!(info.mode & 0o200n)) { reject('permission'); }
+				this.options.snapshot.files.set(path, { bytes, mode: Number(info.mode & 0o777n) });
+				retained = true;
+			}
+			return { oid: mode + blob, content: mode + raw, raw, text: requested ? decodeInput(bytes) : undefined };
+		} finally {
+			if (!retained) { bytes.fill(0); }
+		}
+	}
+
+	private async saved(path: string, info: BigIntStats, oidLength: number, requested: boolean, indexed: string) {
 		if (info.size > BigInt(Math.min(this.remaining, maxFile))) { reject('tooLarge'); }
 		this.remaining -= Number(info.size);
 		this.check();
+		if (windows) { return this.windowsSaved(path, info, oidLength, requested, indexed); }
 		const snapshot = this.options?.snapshot;
 		const input = requested || snapshot ? Buffer.alloc(Number(info.size)) : undefined;
 		const file = await open(join(this.root, path), constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
@@ -398,7 +438,7 @@ class Checkout {
 			const pdf = requests.size > 0 && /\.pdf$/i.test(path);
 			const file = requests.size && (pdf || canMatchGitInputPath(path)) ? digest(path) : undefined;
 			const requested = file ? requests.get(file)?.filter(([, query]) => !!query.pdf === pdf) : undefined;
-			const saved = info && await this.saved(path, info, before.commit.length, !pdf && !!requested?.length);
+			const saved = info && await this.saved(path, info, before.commit.length, !pdf && !!requested?.length, stagedFile!);
 			if (counts) {
 				if (info) { counts.modes.set(path, Number(info.mode & 0o777n)); }
 				counts.record(initial, stagedFile, saved?.oid);
@@ -515,21 +555,36 @@ async function capture(scope: Scope, signal: AbortSignal, queries: readonly GitI
 	if (expectedRepository !== undefined && (typeof expectedRepository !== 'string' || !/^[0-9a-f]{64}$/.test(expectedRepository))) {
 		return { ok: false, reason: 'scope' };
 	}
-	if (!['darwin', 'linux'].includes(process.platform) || !process.getuid || !constants.O_NOFOLLOW || !constants.O_NONBLOCK) {
+	if (windows ? !scope.helper || process.arch !== 'x64' : !['darwin', 'linux'].includes(process.platform) || !process.getuid || !constants.O_NOFOLLOW || !constants.O_NONBLOCK) {
 		return { ok: false, reason: 'unsupported' };
 	}
 	const root = scope.roots[0];
 	if (!scope.isCurrent() || scope.roots.length !== 1 || root?.scheme !== 'file' || root.authority || root.query || root.fragment ||
-		!isAbsolute(root.fsPath) || dirname(root.fsPath) === root.fsPath) { return { ok: false, reason: 'scope' }; }
+		!isAbsolute(root.fsPath) || windows && !isWindowsFileRoot(root.fsPath) || dirname(root.fsPath) === root.fsPath) { return { ok: false, reason: 'scope' }; }
 	if (isSensitiveFile(root.fsPath)) { return { ok: false, reason: 'sensitive' }; }
 	const lifetime = new AbortController();
 	const check = setInterval(() => { if (!scope.isCurrent()) { lifetime.abort(); } }, 50);
 	const timeout = AbortSignal.timeout(maxDuration);
 	try {
-		return await new Checkout(root.fsPath, scope, AbortSignal.any([signal, lifetime.signal, timeout]), options).capture(queries, matches, expectedRepository);
+		const active = AbortSignal.any([signal, lifetime.signal, timeout]);
+		if (!windows) { return await new Checkout(root.fsPath, scope, active, options).capture(queries, matches, expectedRepository); }
+		const marker = await entry(join(root.fsPath, '.git'));
+		if (!marker) { reject('notRepository'); }
+		const linked = marker.isFile() && scope.isCurrent() ? await scope.linkedDirectory?.() : undefined;
+		if (!marker.isDirectory() && !linked) { reject('unsafe'); }
+		const guarded: Scope = {
+			roots: scope.roots, isCurrent: () => scope.isCurrent(), helper: scope.helper, expectedModes: scope.expectedModes,
+			linkedDirectory: async () => {
+				const current = linked && await scope.linkedDirectory?.();
+				if (!current || linked?.admin !== current.admin || linked.common !== current.common) { reject('changed'); }
+				return current;
+			},
+		};
+		return await withWindowsGitDirectories(windowsGitDirectories(root.fsPath, linked), scope.helper, active, guardedSignal =>
+			new Checkout(root.fsPath, guarded, guardedSignal, options).capture(queries, matches, expectedRepository));
 	} catch (error) {
 		const reason = signal.aborted ? 'cancelled' : lifetime.signal.aborted || !scope.isCurrent() ? 'scope' :
-			timeout.aborted ? 'tooLarge' : error instanceof GitBaselineUnavailable ? error.reason : permissionDenied(error?.code) ? 'permission' : 'git';
+			timeout.aborted ? 'tooLarge' : error instanceof GitBaselineUnavailable || error instanceof WindowsGitError ? error.reason : permissionDenied(error?.code) ? 'permission' : 'git';
 		return { ok: false, reason };
 	} finally { clearInterval(check); }
 }

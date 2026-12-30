@@ -14,7 +14,7 @@ import { AttemptSession, type AttemptPlan, type AttemptRun, type AttemptSessionH
 import type { ComparisonActions, ComparisonDocument, FileSnapshot } from './studioComparisonView.js';
 
 type Model = Awaited<ReturnType<typeof prepareAttemptModel>>;
-interface AttemptHost extends Pick<AttemptSessionHost, 'authorize' | 'inspect' | 'apply' | 'undo'> {
+interface AttemptHost extends Pick<AttemptSessionHost, 'authorize' | 'inspect' | 'apply' | 'reviewAndApply' | 'undo'> {
 	dispose?(): void;
 	/** Only a trusted host may validate, apply and check the proposed text in an isolated copy. */
 	checkReplacement(run: AttemptRun, after: string, signal: AbortSignal): ReturnType<AttemptSessionHost['run']>;
@@ -53,6 +53,7 @@ export class StudioAttemptComparison extends Disposable implements ComparisonAct
 	private readonly changes = this._register(new Emitter<void>());
 	readonly onDidChangeAdoption = this.changes.event;
 	private presented = false;
+	previewReview?: 'dirty' | 'changed';
 	private readonly question: string;
 
 	constructor(agent: IAIAgentService, plan: AttemptPlan, model: Model, host: AttemptHost) {
@@ -79,6 +80,7 @@ export class StudioAttemptComparison extends Disposable implements ComparisonAct
 			// action in that preview is required to consume it.
 			confirmPreview: async proposal => this.presented && proposal.side === this.session.selected,
 			apply: proposal => host.apply(proposal),
+			reviewAndApply: host.reviewAndApply?.bind(host),
 			undo: host.undo?.bind(host),
 		}));
 		if (host.dispose) { this._register(toDisposable(() => host.dispose?.())); }
@@ -105,7 +107,9 @@ export class StudioAttemptComparison extends Disposable implements ComparisonAct
 
 	async preview(side: AttemptSide) {
 		if (!this.presented || !this.session.select(side)) { return undefined; }
-		return (await this.session.preview())?.id;
+		const ticket = await this.session.preview();
+		this.previewReview = ticket?.requiresReview;
+		return ticket?.id;
 	}
 
 	async adopt(id: string) {

@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -12,8 +11,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { launchDesktop } from '../ai-index/desktop.mjs';
 import { workbenchFsPath } from './paths.mjs';
+import { git, gitFsPath, worktreePaths } from './worktreeGit.mjs';
 
-const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'studio-session-tree-')));
+const tmp = workbenchFsPath(await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'studio-session-tree-'))));
 const source = path.join(tmp, '甲 示例项目');
 const profile = path.join(tmp, 'profile');
 const evidence = path.resolve('.build/ai-session-worktree');
@@ -42,16 +42,7 @@ const pending = new Map();
 const firstRequest = Promise.withResolvers();
 const bothRequests = Promise.withResolvers();
 
-// Only the test's own temporary repository is used for Git operations.
-function git(cwd, ...args) {
-	return execFileSync('/usr/bin/git', ['--no-optional-locks', ...args], {
-		cwd, encoding: 'utf8', timeout: 10000,
-		env: { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
-			GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' },
-	});
-}
-
-const list = () => git(source, 'worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
+const list = () => worktreePaths(source);
 const sourceIndex = () => fs.readFile(path.join(source, '.git/index'));
 
 async function repository() {
@@ -106,7 +97,7 @@ async function verifyPair(size, originalSize = 30) {
 	await verifySource(originalSize);
 	assert.deepEqual(list(), [source, target]);
 	assert.equal(git(target, 'rev-parse', 'HEAD').trim(), head);
-	assert.equal(git(target, 'rev-parse', '--show-toplevel').trim(), target);
+	assert.equal(gitFsPath(git(target, 'rev-parse', '--show-toplevel').trim()), target);
 	assert.equal(git(target, 'show', ':' + parser), code(20));
 	assert.equal(git(target, 'show', ':src/new.ts'), 'export const staged = true;\n');
 	assert.equal(await fs.readFile(file(target), 'utf8'), code(size));

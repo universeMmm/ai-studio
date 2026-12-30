@@ -3,6 +3,19 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+.studio-comparison.studio-turn-launch,
+.studio-comparison.studio-turn-launch > .compare-page {
+	display: contents;
+}
+.studio-start-review .paging-notice {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	margin-top: 8px;
+}
+.studio-start-review .paging-notice button { display: inline-flex; align-items: center; gap: 4px; }
+
 .studio-comparison .compare-top .compare-rerun {
 	color: var(--tint);
 	background: var(--soft);

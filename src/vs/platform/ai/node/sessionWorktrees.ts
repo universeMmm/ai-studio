@@ -7,14 +7,17 @@ import { createHash, randomUUID } from 'crypto';
 import { constants } from 'fs';
 import { lstat, mkdir, open, readdir, realpath, writeFile } from 'fs/promises';
 import { isDeepStrictEqual } from 'util';
-import { dirname, isAbsolute, join } from '../../../base/common/path.js';
+import { basename, dirname, isAbsolute, join } from '../../../base/common/path.js';
 import { URI } from '../../../base/common/uri.js';
 import { isUUID } from '../../../base/common/uuid.js';
 import type { GitBaseline } from '../common/gitBaseline.js';
 import { type SessionWorktree, type SessionWorktreeRequest, type SessionWorktreeResult, worktreeIdPrefix } from '../common/sessionWorktree.js';
 import { captureGitBaseline, GitBaselineUnavailable, type LinkedGitDirectory, runCheckoutGit, type WorktreeSnapshot, withWorktreeSnapshot } from './gitBaseline.js';
+import { probeNativeAIFileParent, writeNativeAIFile } from './nativeFile.js';
+import { sameCheckoutPath, windowsGitDirectories, WindowsGitError, windowsGitPath, withWindowsGitDirectories } from './windowsGit.js';
 import { type LocalFileScope, overlapsWorkspace } from './worktreeGrants.js';
 
+const windows = process.platform === 'win32';
 type Baseline = Extract<GitBaseline, { ok: true }>;
 type Reason = Extract<SessionWorktreeResult, { ok: false }>['reason'];
 interface Proposal {
@@ -52,17 +55,30 @@ async function exists(path: string): Promise<boolean> {
 
 async function directory(path: string): Promise<string> {
 	const info = await lstat(path, { bigint: true });
-	check(info.isDirectory() && info.ino && await realpath(path) === path);
+	check(info.isDirectory() && info.ino && sameCheckoutPath(await realpath(path), path));
 	return [info.dev, info.ino, info.birthtimeNs].join('/');
 }
 
 async function smallFile(path: string): Promise<string> {
-	const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	const before = windows ? await lstat(path, { bigint: true }) : undefined;
+	if (before) {
+		check(before.isFile() && before.ino && before.nlink === 1n && before.size <= 16384n && sameCheckoutPath(await realpath(path), path));
+	}
+	const handle = await open(path, windows ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 	try {
+		if (before) {
+			const opened = await handle.stat({ bigint: true });
+			check(opened.dev === before.dev && opened.ino === before.ino && opened.birthtimeNs === before.birthtimeNs);
+		}
 		const info = await handle.stat();
 		check(info.isFile() && info.nlink === 1 && info.size <= 16384);
 		const bytes = Buffer.alloc(info.size + 1);
 		check((await handle.read(bytes)).bytesRead === info.size);
+		if (before) {
+			const current = await lstat(path, { bigint: true });
+			check(current.dev === before.dev && current.ino === before.ino && current.birthtimeNs === before.birthtimeNs
+				&& current.ctimeNs === before.ctimeNs && current.mtimeNs === before.mtimeNs && current.size === before.size && current.nlink === 1n);
+		}
 		return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, info.size));
 	} finally { await handle.close(); }
 }
@@ -76,10 +92,11 @@ async function linkedIdentity({ source, path, id }: SessionWorktree): Promise<{ 
 	const pointer = join(path, '.git');
 	const ids = [await directory(source), await directory(git), await directory(parent), await directory(path)];
 	const link = /^gitdir: ([^\r\n]+)\n$/.exec(await smallFile(pointer));
-	check(link && dirname(link[1]) === parent);
-	const registration = link[1];
+	const registration = link && (windows ? windowsGitPath(link[1]) : link[1]);
+	check(registration && dirname(registration) === parent);
 	ids.push(await directory(registration));
-	check(await smallFile(join(registration, 'gitdir')) === pointer + '\n');
+	const reverse = await smallFile(join(registration, 'gitdir'));
+	check(reverse.endsWith('\n') && (windows ? windowsGitPath(reverse.slice(0, -1)) : reverse.slice(0, -1)) === pointer);
 	check(await smallFile(join(registration, 'commondir')) === '../..\n');
 	return { identity: createHash('sha256').update(ids.join('\0')).digest('hex'), linked: { common: git, admin: registration } };
 }
@@ -87,7 +104,7 @@ async function linkedIdentity({ source, path, id }: SessionWorktree): Promise<{ 
 // Git only registers the worktree. Populate a fresh index from stage 0,
 // then write the separately captured disk bytes without running a checkout,
 // clean/smudge filters or hooks. Missing files stay missing.
-async function materialize(tree: SessionWorktree, snapshot: WorktreeSnapshot, signal: AbortSignal, current: () => void): Promise<string> {
+async function materialize(tree: SessionWorktree, snapshot: WorktreeSnapshot, signal: AbortSignal, current: () => void, helper?: string): Promise<string> {
 	const { source, path, commit } = tree;
 	const reserved = await directory(path);
 	current();
@@ -104,6 +121,16 @@ async function materialize(tree: SessionWorktree, snapshot: WorktreeSnapshot, si
 	const directories = new Map([[path, reserved]]);
 	for (const [name, { bytes, mode }] of snapshot.files) {
 		current();
+		if (windows) {
+			check(helper && mode & 0o200, 'permission');
+			const parent = await probeNativeAIFileParent(path, name, signal, helper);
+			check(parent.ok, 'changed');
+			current();
+			const created = await writeNativeAIFile(path, name, bytes, { create: true, parentIdentity: parent.parentIdentity }, signal, helper);
+			check(created.ok, 'changed');
+			created.bytes.fill(0);
+			continue;
+		}
 		const parts = name.split('/');
 		let folder = path;
 		for (const part of parts.slice(0, -1)) {
@@ -128,11 +155,11 @@ async function materialize(tree: SessionWorktree, snapshot: WorktreeSnapshot, si
 	return identity;
 }
 
-async function verifyCopy(tree: SessionWorktree, identity: string, baseline: Baseline, scope: LocalFileScope, signal: AbortSignal): Promise<void> {
+async function verifyCopy(tree: SessionWorktree, identity: string, baseline: Baseline, scope: LocalFileScope, signal: AbortSignal, helper?: string) {
 	// Re-read what was actually written, including mode, missing entries
 	// and the fresh index. Directory/file identities differ by definition.
 	const copy = await captureGitBaseline({
-		roots: [URI.file(tree.path)], isCurrent: scope.isCurrent,
+		roots: [URI.file(tree.path)], isCurrent: scope.isCurrent, helper,
 		linkedDirectory: async () => {
 			const result = await linkedIdentity(tree);
 			return result.identity === identity ? result.linked : undefined;
@@ -140,6 +167,7 @@ async function verifyCopy(tree: SessionWorktree, identity: string, baseline: Bas
 	}, signal);
 	check(copy.ok && copy.commit === baseline.commit && copy.index === baseline.index && copy.fingerprint === baseline.fingerprint
 		&& copy.tracked === baseline.tracked && !copy.untracked && !copy.ignored, 'changed');
+	return copy;
 }
 
 /** Manual worktrees belong to the user. Unlike short-lived delegate grants,
@@ -147,7 +175,7 @@ async function verifyCopy(tree: SessionWorktree, identity: string, baseline: Bas
 export class SessionWorktrees {
 	private readonly proposals = new WeakMap<LocalFileScope['sender'], Proposal>();
 
-	constructor(private readonly storage: string) { }
+	constructor(private readonly storage: string, private readonly helper?: string) { }
 
 	/** Called by the baseline reader for .git files, never for ordinary
 	 * directories. Only previously registered worktrees may share metadata. */
@@ -189,6 +217,61 @@ export class SessionWorktrees {
 		return result;
 	}
 
+	/** Internal callers can supply the very same borrowed snapshot twice.
+	 * Only the main process chooses the sibling name and writes its registration. */
+	async copy(scope: LocalFileScope, source: string, baseline: Baseline, snapshot: WorktreeSnapshot, id: string, signal: AbortSignal,
+		reserved: (path: string) => void, stillOpen?: () => Promise<boolean>) {
+		const roots = localRoots(scope).filter(uri => uri.fsPath === source);
+		check(isUUID(id) && roots.length === 1, 'scope');
+		const selectedScope = { roots, isCurrent: scope.isCurrent, helper: this.helper };
+		const current = () => {
+			check(!signal.aborted, 'cancelled');
+			check(scope.isCurrent(), 'scope');
+		};
+		current();
+		const path = target(source, id);
+		const tree = { id, source, path, commit: baseline.commit, createdAt: Date.now() };
+		const metadata = join(source, '.git', 'worktrees');
+		if (await exists(metadata)) { await directory(metadata); }
+		await mkdir(this.storage, { recursive: true, mode: 0o700 });
+		check((await lstat(this.storage)).isDirectory());
+		check(!stillOpen || await stillOpen(), 'scope');
+		check(!await overlapsWorkspace(scope.roots, path), 'overlap');
+		current();
+		const bounded = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+		if (windows) { check(!await exists(path), 'exists'); }
+		else {
+			try { await mkdir(path, { mode: 0o700 }); }
+			catch (error) { if (error.code === 'EEXIST') { throw new Failure('exists'); } throw error; }
+		}
+		const guards = windows ? [...windowsGitDirectories(source), { root: dirname(path), relative: basename(path), reserve: true }] : [];
+		const registration = await withWindowsGitDirectories(guards, this.helper, bounded, async active => {
+			// Never delete a partial tree. An interrupted creation may
+			// already contain user work. Report where it was retained.
+			reserved(path);
+			current();
+			const identity = await materialize(tree, snapshot, active, current, this.helper);
+			const start = await verifyCopy(tree, identity, baseline, scope, active, this.helper);
+			return { tree, identity, start };
+		});
+		const after = await captureGitBaseline(selectedScope, signal, baseline.repository);
+		check(isDeepStrictEqual(after, baseline), 'changed');
+		check(!stillOpen || await stillOpen(), 'scope');
+		current();
+		return registration;
+	}
+
+	async retain({ tree, identity }: Registration) {
+		check(identity === (await linkedIdentity(tree)).identity, 'changed');
+		await writeFile(join(this.storage, tree.id + '.json'), JSON.stringify({ tree, identity }), { flag: 'wx', mode: 0o600 });
+	}
+
+	async verifyTemporary({ tree, identity }: Registration) {
+		const result = await linkedIdentity(tree);
+		check(identity === result.identity, 'changed');
+		return result.linked;
+	}
+
 	async run(scope: LocalFileScope, request: SessionWorktreeRequest, signal: AbortSignal, stillOpen?: () => Promise<boolean>): Promise<SessionWorktreeResult> {
 		let retainedPath: string | undefined;
 		const current = () => {
@@ -197,7 +280,7 @@ export class SessionWorktrees {
 		};
 		try {
 			current();
-			check(['darwin', 'linux'].includes(process.platform), 'unsupported');
+			check(windows ? process.arch === 'x64' && this.helper : ['darwin', 'linux'].includes(process.platform), 'unsupported');
 			check(request && typeof request === 'object', 'scope');
 			if (request.kind === 'list' || request.kind === 'open') {
 				const id = request.kind === 'open' ? request.id : undefined;
@@ -221,7 +304,7 @@ export class SessionWorktrees {
 			const roots = localRoots(scope).filter(root => root.toString() === selected);
 			check(roots.length === 1, 'scope');
 			const source = roots[0].fsPath;
-			const selectedScope = { roots, isCurrent: scope.isCurrent };
+			const selectedScope = { roots, isCurrent: scope.isCurrent, helper: this.helper };
 			const id = pending && request.kind === 'create' ? pending.id : randomUUID();
 			check(!await overlapsWorkspace(scope.roots, target(source, id)), 'overlap');
 			if (request.kind === 'preview') {
@@ -235,33 +318,15 @@ export class SessionWorktrees {
 			check(pending, 'expired');
 			return await withWorktreeSnapshot(selectedScope, signal, pending.baseline.repository, async (baseline, snapshot): Promise<SessionWorktreeResult> => {
 				check(isDeepStrictEqual(pending.baseline, baseline), 'changed');
-				const path = target(source, pending.id);
-				const tree = { id: pending.id, source, path, commit: baseline.commit, createdAt: Date.now() };
-				const metadata = join(source, '.git', 'worktrees');
-				if (await exists(metadata)) { await directory(metadata); }
-				await mkdir(this.storage, { recursive: true, mode: 0o700 });
-				check((await lstat(this.storage)).isDirectory());
-				check(!stillOpen || await stillOpen(), 'scope');
-				check(!await overlapsWorkspace(scope.roots, path), 'overlap');
+				const registration = await this.copy(scope, source, baseline, snapshot, pending.id, signal, path => { retainedPath = path; }, stillOpen);
+				await this.retain(registration);
 				current();
-				try { await mkdir(path, { mode: 0o700 }); }
-				catch (error) { if (error.code === 'EEXIST') { throw new Failure('exists'); } throw error; }
-				// Never delete a partial tree. An interrupted creation may already
-				// contain user work. Tell the user exactly where it was retained.
-				retainedPath = path;
-				const identity = await materialize(tree, snapshot, AbortSignal.any([signal, AbortSignal.timeout(30000)]), current);
-				await verifyCopy(tree, identity, baseline, scope, signal);
-				const after = await captureGitBaseline(selectedScope, signal, baseline.repository);
-				check(isDeepStrictEqual(after, baseline), 'changed');
-				check(!stillOpen || await stillOpen(), 'scope');
-				current();
-				await writeFile(join(this.storage, tree.id + '.json'), JSON.stringify({ tree, identity }), { flag: 'wx', mode: 0o600 });
-				current();
+				const { tree } = registration;
 				return { ok: true, kind: 'open', tree };
 			});
 		} catch (error) {
 			const reason = signal.aborted ? 'cancelled' : !scope.isCurrent() ? 'scope' :
-				error instanceof Failure || error instanceof GitBaselineUnavailable ? error.reason :
+				error instanceof Failure || error instanceof GitBaselineUnavailable || error instanceof WindowsGitError ? error.reason :
 					error.code === 'EACCES' || error.code === 'EPERM' ? 'permission' : 'git';
 			return { ok: false, reason, ...(retainedPath && { retainedPath }) };
 		}

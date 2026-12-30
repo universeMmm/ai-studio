@@ -271,8 +271,8 @@ public:
 		const auto &path = chain.back().path;
 		return path + (path.back() == L'\\' ? L"" : L"\\") + name;
 	}
-	bool enter(const wstring &name, ULONG disposition = openExisting) {
-		auto handle = relative(parent(), name, FILE_TRAVERSE, sharing, disposition, directoryFile);
+	bool enter(const wstring &name, ULONG disposition = openExisting, ACCESS_MASK access = 0, PSECURITY_DESCRIPTOR acl = nullptr) {
+		auto handle = relative(parent(), name, FILE_TRAVERSE | access, sharing, disposition, directoryFile, acl);
 		if (!handle.get()) { return false; }
 		append(std::move(handle), child(name));
 		return true;
@@ -355,8 +355,9 @@ void discard(HANDLE file) {
 class PrivateAcl {
 	PSECURITY_DESCRIPTOR descriptor{};
 public:
-	explicit PrivateAcl(bool needed) {
-		if (needed && !ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;OW)(A;;FA;;;SY)",
+	explicit PrivateAcl(bool needed, bool inherit = false) {
+		const auto policy = inherit ? L"D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)" : L"D:P(A;;FA;;;OW)(A;;FA;;;SY)";
+		if (needed && !ConvertStringSecurityDescriptorToSecurityDescriptorW(policy,
 			SDDL_REVISION_1, &descriptor, nullptr)) { fail("io"); }
 	}
 	~PrivateAcl() { if (descriptor) { LocalFree(descriptor); } }
@@ -506,6 +507,82 @@ Receipt success(Snapshot snapshot, bool bound = false) {
 	return {(bound ? "bound " : "ok ") + snapshot.identity + " " + snapshot.version, std::move(snapshot.data)};
 }
 
+// Main-process Git plumbing holds this pipe open while it inspects a
+// checkout. Only the fixed administrative directories are eligible. This
+// operation never returns file data, accepts Git commands or grants a
+// general read of .git through the file API.
+void ownedAdmin(HANDLE handle) {
+	HANDLE tokenValue{};
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tokenValue)) { fail("io"); }
+	Handle tokenHandle(tokenValue);
+	DWORD size = 0;
+	GetTokenInformation(tokenHandle.get(), TokenUser, nullptr, 0, &size);
+	if (!size || size > 65536) { fail("io"); }
+	std::vector<BYTE> user(size);
+	if (!GetTokenInformation(tokenHandle.get(), TokenUser, user.data(), size, &size)) { fail("io"); }
+	const auto sid = reinterpret_cast<TOKEN_USER *>(user.data())->User.Sid;
+	auto flags = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+	size = 0;
+	GetKernelObjectSecurity(handle, flags, nullptr, 0, &size);
+	if (!size || size > 1024 * 1024) { fail("io"); }
+	std::vector<BYTE> descriptor(size);
+	if (!GetKernelObjectSecurity(handle, flags, descriptor.data(), size, &size)) { fail("io"); }
+	PSID owner{};
+	PACL acl{};
+	BOOL present{}, inherited{};
+	if (!GetSecurityDescriptorOwner(descriptor.data(), &owner, &inherited) || !owner
+		|| !GetSecurityDescriptorDacl(descriptor.data(), &present, &acl, &inherited) || !present || !acl || !IsValidAcl(acl)) {
+		fail("invalidTarget");
+	}
+	BOOL administrator{};
+	if (!EqualSid(owner, sid) && (!IsWellKnownSid(owner, WinBuiltinAdministratorsSid)
+		|| !CheckTokenMembership(nullptr, owner, &administrator) || !administrator)) { fail("invalidTarget"); }
+	// Reject writable administrative directories shared with other users.
+	// Unknown grant types cannot establish a private checkout.
+	for (DWORD i = 0; i < acl->AceCount; ++i) {
+		void *entry{};
+		if (!GetAce(acl, i, &entry)) { fail("io"); }
+		const auto header = static_cast<ACE_HEADER *>(entry);
+		if ((header->AceFlags & INHERIT_ONLY_ACE) || header->AceType == ACCESS_DENIED_ACE_TYPE) { continue; }
+		if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) { fail("invalidTarget"); }
+		const auto grant = static_cast<ACCESS_ALLOWED_ACE *>(entry);
+		if (!(grant->Mask & (GENERIC_WRITE | GENERIC_ALL | DELETE | WRITE_DAC | WRITE_OWNER | FILE_ADD_FILE
+			| FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD | FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA))) { continue; }
+		const auto principal = &grant->SidStart;
+		if (!EqualSid(principal, sid) && !IsWellKnownSid(principal, WinBuiltinAdministratorsSid)
+			&& !IsWellKnownSid(principal, WinLocalSystemSid)) { fail("invalidTarget"); }
+	}
+}
+
+Receipt holdGitDirectory(const wstring &root, const wstring &path, bool reserve) {
+	Directories dirs(root);
+	if (reserve) {
+		// Host-generated sibling name only. No existing entry may be adopted.
+		validate(path);
+		const auto suffix = path.rfind(L"-studio-");
+		if (!suffix || suffix == wstring::npos || suffix + 16 != path.size()
+			|| path.find_first_not_of(L"0123456789abcdef", suffix + 8) != wstring::npos) { fail("invalidTarget"); }
+		PrivateAcl acl(true, true);
+		if (!dirs.enter(path, createNew, 0, acl.get())) { fail("identityChanged"); }
+	} else if (path != L"workspace") {
+		if (!dirs.enter(L".git", openExisting, READ_CONTROL)) { fail("notFound"); }
+		ownedAdmin(dirs.parent());
+		if (path != L"repository") {
+			if (path.rfind(L"worktrees/", 0) != 0) { fail("invalidTarget"); }
+			const auto registration = path.substr(10);
+			validate(registration);
+			if (!dirs.enter(L"worktrees", openExisting, READ_CONTROL)) { fail("notFound"); }
+			ownedAdmin(dirs.parent());
+			if (!dirs.enter(registration, openExisting, READ_CONTROL)) { fail("notFound"); }
+			ownedAdmin(dirs.parent());
+		}
+	}
+	dirs.verify();
+	if (std::fputs("held\n", stdout) == EOF || std::fflush(stdout) || std::fgetc(stdin) != '!') { fail("io"); }
+	dirs.verify();
+	return {"released", {}};
+}
+
 Receipt run(int argc, char **argv) {
 	if (argc != 9 || string(argv[8]) != "v1") { fail("invalidTarget"); }
 	const string op = argv[1], identity = argv[6], version = argv[7];
@@ -513,6 +590,10 @@ Receipt run(int argc, char **argv) {
 	const auto path = utf16(receive(number(argv[3], 4096)));
 	const auto budget = number(argv[4], limit);
 	const string data = receive(number(argv[5], limit));
+	if (op == "holdGitDirectory" || op == "reserveGitCheckout") {
+		if (budget || !data.empty() || identity != "-" || version != "-") { fail("invalidTarget"); }
+		return holdGitDirectory(root, path, op == "reserveGitCheckout");
+	}
 	const bool creation = op == "create" || op == "createBound" || op == "probeParent";
 	const bool probe = op == "probeFile" || op == "probeParent";
 	const bool change = op == "update" || op == "remove";

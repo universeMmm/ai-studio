@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { mkdtemp, realpath, chmod, rmdir } from 'fs/promises';
-import { dirname, join, win32 } from '../../../base/common/path.js';
+import { dirname, join } from '../../../base/common/path.js';
 import { OS, isLinux, isWindows } from '../../../base/common/platform.js';
 import { SandboxHelperService } from '../../sandbox/node/sandboxHelper.js';
 import type { AICommandSandboxContext } from '../common/commandSandbox.js';
+import { probeWindowsCommand, windowsCommandPaths } from './windowsCommandSandbox.js';
 
 /** Resolve runtime paths in the main process, never from tool/model parameters. */
 export async function createAICommandSandboxContext(appRoot: string, userHome: string, tmpDir: string): Promise<AICommandSandboxContext> {
@@ -31,19 +32,18 @@ export async function createAICommandSandboxContext(appRoot: string, userHome: s
 	}
 	const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
 	const shell = isWindows ? join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/bin/sh';
-	// The terminal helper may discover pwsh even when Studio starts Windows
-	// PowerShell. Match PSHOME to the executable we actually launch. Never
-	// import the SDK's interactive drive root or history write grants.
-	const readonlyPaths = windowsPolicy?.readonlyPaths.filter(path => win32.isAbsolute(path) && win32.normalize(path) !== win32.parse(path).root);
-	if (readonlyPaths) { readonlyPaths.push(dirname(shell)); }
-	const env = windowsEnvironment?.filter(entry => /^PATH=/i.test(entry));
-	env?.push('PSHOME=' + dirname(shell), 'SystemRoot=' + systemRoot, 'WINDIR=' + systemRoot, 'TEMP=' + tempDir, 'TMP=' + tempDir);
+	const { tools, readonlyPaths } = isWindows ? windowsCommandPaths(windowsPolicy?.readonlyPaths ?? [],
+		windowsEnvironment?.find(entry => /^PATH=/i.test(entry))?.slice(5) ?? '', systemRoot,
+		[userHome, process.env.USERPROFILE, process.env.APPDATA, process.env.LOCALAPPDATA, process.env.TEMP, process.env.TMP].filter((path): path is string => !!path))
+		: { tools: [], readonlyPaths: [] };
+	const env = isWindows ? ['PATH=' + tools.join(';'), 'PSHOME=' + dirname(shell), 'SystemRoot=' + systemRoot, 'WINDIR=' + systemRoot, 'TEMP=' + tempDir, 'TMP=' + tempDir] : undefined;
 	return {
 		appRoot, execPath: process.execPath, userHome, tempDir, os: OS, arch: process.arch,
 		shell,
 		dependencies,
 		// Tools may be read, but only the workspace and this command's temp directory are writable.
-		windowsPolicy: readonlyPaths && { readonlyPaths: [...new Set(readonlyPaths)], readwritePaths: [] },
+		windowsPolicy: isWindows ? { readonlyPaths, readwritePaths: [] } : undefined,
+		windowsLaunch: env && await probeWindowsCommand(appRoot, shell, tempDir, env, systemRoot),
 		windowsEnvironment: env,
 	};
 }

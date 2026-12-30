@@ -152,7 +152,9 @@ suite('Desktop paging workspace ownership and adoption', () => {
 		for (const side of locations) { assert.equal(await readFile(join(directory, side, testChange.file), 'utf8'), testChange.before); }
 	});
 
-	test('adopts the checked bytes once, requires the same proposal for undo and cannot replay either write', async () => {
+	test('adopts the checked bytes once, requires the same proposal for undo and cannot replay either write', async function () {
+		// One transaction spans three real repositories and multiple verification passes on hosted disks.
+		this.timeout(60000);
 		const start = success(await run({ type: 'create' })).versions;
 		const index = join(directory, 'source', '.git/index');
 		const initialIndex = await readFile(index);

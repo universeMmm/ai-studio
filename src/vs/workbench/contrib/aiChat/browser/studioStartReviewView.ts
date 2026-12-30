@@ -753,6 +753,6 @@ export function createStartReviewView(container: HTMLElement, turn: number, canC
 		: memory ? localize('studio.start.summaryLimits', '点击「核对记忆摘要」后，才会读取本机用户记忆文件。') : '';
 	const skillLimits = projectSkillsBinding(record) ? localize('studio.start.skillLimits', '点击核对后才读取技能文件。') : '';
 	dom.append(dialog, $('footer', undefined, $('span', undefined, limits + personalLimits + skillLimits),
-		$('span', undefined, localize('studio.start.local', '未创建工作树，无法还原历史代码。'))));
+		$('span', undefined, localize('studio.start.local', '仅核对，未创建工作树或还原代码。'))));
 	return { dialog, close, refresh, question, showQuestion, body, checkSessions, checkPersonal, checkPersonalRule, checkSkills, compareSelection, selectionPanel, disclosure, panel, caption, inspect, userCommand };
 }

@@ -38,6 +38,7 @@ import { reviewBuiltIns } from '../../../../platform/ai/common/builtInInput.js';
 import { teamInputOverview } from '../../../../platform/ai/common/teamModelInput.js';
 import { reviewMemberTools } from '../../../../platform/ai/common/teamToolInput.js';
 import type { VerifiedStart } from '../../../../platform/ai/common/turnContents.js';
+import { isTurnPairStart } from '../../../../platform/ai/common/turnPair.js';
 import { IUserMemoryStore } from '../../../../platform/ai/common/userMemoryStore.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -63,7 +64,8 @@ import { checkQuestion, type QuestionCheck } from './studioQuestion.js';
 import { checkInlineInputs, type InlineInputCheck } from './studioInlineInputs.js';
 import { watchSessionInputs, type SessionInputCheck } from './studioSessionInputs.js';
 import { captureTurnBaseline, watchTurnReadAccess } from './studioTurnBaseline.js';
-import { originalSelection, watchTurnSelection } from './studioTurnSelection.js';
+import { canCompareTurn, originalSelection, watchTurnSelection } from './studioTurnSelection.js';
+import { IStudioTurnComparison } from './studioTurnComparison.js';
 import { createStartReviewView, reason, showContents, showResult, showSelectionDifference, type SourceReview } from './studioStartReviewView.js';
 
 export { exactInputSize } from './studioStartReviewView.js';
@@ -115,6 +117,7 @@ export async function showStartReview(accessor: ServicesAccessor, model: IChatMo
 		compareSelection, selectionPanel, disclosure, panel, caption, inspect, userCommand } =
 		createStartReviewView(container, point.turn, canCheck, readRecord);
 	const selectionLifetime = lifetime.add(new DisposableStore());
+	let worktreeCreation = false;
 	const collapseDetails = () => {
 		selectionLifetime.clear();
 		for (const [button, contents] of [[compareSelection, selectionPanel], [inspect, panel]] as const) {
@@ -840,11 +843,35 @@ export async function showStartReview(accessor: ServicesAccessor, model: IChatMo
 					return;
 				}
 				const original = editor && git.queries.findIndex(query => equals(query, editor.queries[0]));
-				const difference = editor && original !== undefined && original >= 0
-					? await editor.compare([result.matches[original], ...result.matches.slice(git.queries.length)], active) : undefined;
+				const matches = original !== undefined && original >= 0 ? [result.matches[original], ...result.matches.slice(git.queries.length)] : [];
+				const difference = editor && await editor.compare(matches, active);
 				if (!active() || !await compare() || !active()) { return; }
 				if (!selection) { showContents(panel, result.contents); }
-				else if (difference && editor?.current()) { showSelectionDifference(target, difference); }
+				else if (difference && editor?.current()) {
+					showSelectionDifference(target, difference);
+					const record = readRecord();
+					const start = { type: 'create', baseline: expected, queries: editor.queries, matches };
+					const check = verifyQuestion;
+					if (!root || !record || !editor.eligible || !canCompareTurn(record) || !isTurnPairStart(start) || check?.() !== 'same') { return; }
+					const frozen = structuredClone(record);
+					const current = () => !chat.isLocalSessionDeleted?.(model.sessionResource) && chat.getSession(model.sessionResource) === model
+						&& model.getRequests()[point.turn - 1] === request && check() === 'same' && equals(readRecord(), frozen)
+						&& equals(source, originalSelection(record, request.variableData.variables));
+					const trigger = dom.append(target, $<HTMLButtonElement>('button.studio-turn-run', { type: 'button', 'aria-haspopup': 'dialog' },
+						renderIcon(Codicon.gitCompare), localize('studio.turn.run', '用两个选区分别尝试…')));
+					selectionLifetime.add(instantiation.invokeFunction(a => a.get(IStudioTurnComparison).offer(trigger, {
+						model, root, start, question: getPromptText(request.message).message, current,
+						read: async () => {
+							const input = await editor.read(start.matches, () => !lifetime.isDisposed && !stale && !pending && current() && inputsAllowRead());
+							if (input) {
+								worktreeCreation = true;
+								selectionLifetime.add(toDisposable(() => { worktreeCreation = false; }));
+							}
+							return input;
+						},
+						leave: () => lifetime.dispose(),
+					})));
+				}
 				else {
 					selectionLifetime.clear();
 					target.textContent = localize('studio.selection.unavailable', '无法核对选区。请确认编辑器与磁盘内容一致，选区不超过 24 KB。');
@@ -871,9 +898,17 @@ export async function showStartReview(accessor: ServicesAccessor, model: IChatMo
 			if (event.affects(URI.joinPath(root, projectConfigPath)) && (verifySettings || verifyTemplate || verifyRules || verifyRootRule || verifySkills || verifyPersonalRule || verifyCommand && !userCommand || userMemoryBinding(readRecord()))) { invalidate(); return; }
 			// The baseline explicitly excludes the workbench's own history and index.
 			const internal = URI.joinPath(root, '.ai-studio');
-			if ([event.rawAdded, event.rawDeleted, event.rawUpdated].some(paths => paths.some(uri =>
-				extUriBiasedIgnorePathCase.isEqualOrParent(uri, root) && !extUriBiasedIgnorePathCase.isEqualOrParent(uri, internal)
-				|| extUriBiasedIgnorePathCase.isEqualOrParent(root, uri)))) { invalidate(); }
+			// A new detached worktree changes the common Git administration
+			// directory. Only ignore bookkeeping while this specific selection
+			// is approved. Changes to HEAD, refs, the index and files still count.
+			const git = URI.joinPath(root, '.git');
+			const registration = URI.joinPath(git, 'worktrees');
+			if ([event.rawAdded, event.rawDeleted, event.rawUpdated].some(paths => paths.some(uri => {
+				if (worktreeCreation && (extUriBiasedIgnorePathCase.isEqualOrParent(uri, registration)
+					|| paths === event.rawUpdated && extUriBiasedIgnorePathCase.isEqual(uri, git))) { return false; }
+				return extUriBiasedIgnorePathCase.isEqualOrParent(uri, root) && !extUriBiasedIgnorePathCase.isEqualOrParent(uri, internal)
+					|| extUriBiasedIgnorePathCase.isEqualOrParent(root, uri);
+			}))) { invalidate(); }
 		}));
 	}
 	dialog.showModal();

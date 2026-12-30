@@ -296,6 +296,39 @@ suite('Single-use, serial attempt session with an injected host', () => {
 		assert.deepEqual(writes, []);
 	});
 
+	test('a refreshable edit routes exclusively to a second review, never the historical write', async () => {
+		const { spec, session, host, live, writes, runPair } = fixture();
+		await runPair();
+		session.select('B');
+		const ticket = await session.preview();
+		assert.ok(ticket);
+		const changed = { ...live, onlyTargetEdited: true as const, target: 'changed' as const,
+			source: { ...spec.source, changed: 1, fingerprint: digest('updated') }, targetRevision: digest('updated') };
+		host.inspect = async () => changed;
+		assert.equal((await session.compare())?.preview.B, false);
+		const reviews: string[] = [];
+		host.reviewAndApply = async proposal => { reviews.push(proposal.id); return 'conflict'; };
+		for (const invalid of [
+			{ source: { ...changed.source, index: digest('other') } }, { source: { ...changed.source, sourceIdentity: digest('other') } },
+			{ source: { ...changed.source, untracked: 1 } }, { target: 'revoked' as const }, { onlyTargetEdited: undefined },
+			{ B: { ...changed.B, permissions: digest('other') } }, { A: { ...changed.A, currentRevision: digest('edited') } },
+		]) {
+			host.inspect = async () => ({ ...changed, ...invalid });
+			assert.equal(await session.preview(), undefined);
+		}
+		for (const target of ['dirty', 'changed'] as const) {
+			host.inspect = async () => ({ ...changed, target });
+			const result = await session.compare();
+			assert.equal(result?.requiresReview, target);
+			const preview = await session.preview();
+			assert.ok(preview);
+			assert.equal(await session.adopt(preview.id), 'conflict');
+			assert.equal(reviews.at(-1), preview.id);
+			assert.equal(await session.adopt(preview.id), 'blocked');
+		}
+		assert.deepEqual(writes, []);
+	});
+
 	test('a changed HEAD or index invalidates the check on the first comparison even with unchanged patch bytes', async () => {
 		for (const change of [{ commit: 'b'.repeat(40) }, { index: digest('restaged') }]) {
 			const { session, live, runPair, previews } = fixture();

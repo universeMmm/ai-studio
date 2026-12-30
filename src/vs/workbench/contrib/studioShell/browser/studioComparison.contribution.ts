@@ -6,24 +6,30 @@
 import * as dom from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { pagingComparison, pagingScenario, type PagingScenario } from '../../../../platform/ai/common/pagingComparison.js';
 import { type IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
+import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { IInstantiationService, type ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
 import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
-import { EditorExtensions, EditorInputCapabilities, type IEditorOpenContext, type IUntypedEditorInput } from '../../../common/editor.js';
+import { EditorExtensions, EditorInputCapabilities, EditorsOrder, type IEditorOpenContext, type IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { type IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
+import { IStudioTurnComparison, type TurnRunSource } from '../../aiChat/browser/studioTurnComparison.js';
 import { StudioComparisonView, type ComparisonDocument, type ComparisonViewState } from './studioComparisonView.js';
+import { StudioPagingRunDialog } from './studioPagingRunDialog.js';
+import { startTurnRun } from './studioTurnRun.js';
 
 const paneId = 'workbench.editor.studioComparison';
 const title = localize('studio.comparison.title', '方案对比');
@@ -75,6 +81,48 @@ export class ComparisonInput extends EditorInput {
 	}
 	override async resolve(): Promise<null> { return null; }
 }
+
+class StudioTurnComparison implements IStudioTurnComparison {
+	declare readonly _serviceBrand: undefined;
+
+	constructor(
+		@IInstantiationService private readonly instantiation: IInstantiationService,
+		@IEditorService private readonly editors: IEditorService,
+		@IWorkbenchLayoutService private readonly layout: IWorkbenchLayoutService,
+		@INotificationService private readonly notifications: INotificationService,
+	) { }
+
+	offer(trigger: HTMLButtonElement, source: TurnRunSource) {
+		const lifetime = new DisposableStore();
+		const host = dom.append(this.layout.activeContainer, dom.$('.studio-comparison.studio-turn-launch'));
+		const parent = dom.append(host, dom.$('.compare-page'));
+		lifetime.add(toDisposable(() => host.remove()));
+		lifetime.add(this.instantiation.createInstance(StudioPagingRunDialog, parent, {
+			trigger, leave: source.leave,
+			run: async (id, signal, approve, progress, retained) => {
+				const result = await this.instantiation.invokeFunction(startTurnRun, source, id, signal, approve, progress, retained);
+				if (signal.aborted || lifetime.isDisposed || !source.current()) { result.live?.dispose(); return; }
+				const input = new ComparisonInput(result);
+				// A background editor has no mounted view. Close every reference to
+				// this one input if the originating turn or its read grant expires.
+				const expire = result.live?.onDidExpire?.(() => {
+					const instances = this.editors.getEditors(EditorsOrder.SEQUENTIAL).filter(entry => entry.editor === input);
+					void this.editors.closeEditors(instances).finally(() => input.dispose());
+				});
+				input.onWillDispose(() => expire?.dispose());
+				source.leave();
+				try {
+					if (await this.editors.openEditor(input, { pinned: true })) { return; }
+				} catch { /* The source dialog is already closed. */ }
+				input.dispose();
+				this.notifications.warn('未能打开选区对比。有改动的工作树已保留。');
+			},
+		}));
+		return lifetime;
+	}
+}
+
+registerSingleton(IStudioTurnComparison, StudioTurnComparison, InstantiationType.Delayed);
 
 class ComparisonEditor extends EditorPane {
 	private readonly view = this._register(new MutableDisposable<StudioComparisonView>());

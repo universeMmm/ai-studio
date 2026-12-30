@@ -85,6 +85,9 @@ jobs:
           node node_modules/mocha/bin/mocha.js --ui tdd --timeout 20000 --fail-zero --forbid-pending --require ./test/unit/ai/bootstrap.mjs .build/test-ai/test/unit/ai/nativeFileWindows.test.js .build/test-ai/test/unit/ai/windowsFilePath.test.js
           if ($LASTEXITCODE -ne 0) { throw 'Windows native file regression failed' }
           node --test test/integration/ai-package/win32-internal.test.mjs test/integration/ai-package/win32-workflow.test.mjs
+      - name: Validate Windows NTFS Git snapshots and independent worktrees
+        if: runner.os == 'Windows'
+        run: node node_modules/mocha/bin/mocha.js --ui tdd --timeout 90000 --require ./test/unit/ai/bootstrap.mjs --fail-zero --forbid-pending .build/test-ai/test/unit/ai/sessionWorktrees.test.js .build/test-ai/test/unit/ai/turnPairStore.test.js
       - name: Check command sandbox policy on Windows
         if: runner.os == 'Windows'
         run: node node_modules/mocha/bin/mocha.js --ui tdd --timeout 20000 --require ./test/unit/ai/bootstrap.mjs .build/test-ai/test/unit/ai/commandSandbox.test.js
@@ -250,8 +253,10 @@ jobs:
         timeout-minutes: 3
         run: node scripts/ai-team-latency.mjs
       # Collect IPC evidence independently even if a native assertion failed.
+      # An unsupported image can still prove that no command was started
+      # and that unrelated tasks/edits survived. This cannot pass acceptance.
       - name: Test Windows sandbox through the workbench
-        if: "!cancelled() && runner.os == 'Windows' && steps.electron.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
+        if: "!cancelled() && runner.os == 'Windows' && steps.electron.outcome == 'success' && steps.sandbox.outcome == 'success'"
         timeout-minutes: 10
         run: npm run test:ai:security:desktop
       - name: Test Linux sandbox through the workbench
@@ -554,6 +559,14 @@ jobs:
         if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
         timeout-minutes: 8
         run: npm run test:ai:session-worktree && npm run test:ai:session-worktree:multi
+      - name: Test Windows multi-root worktree selection without a model
+        if: "!cancelled() && runner.os == 'Windows' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:session-worktree:multi
+      - name: Test isolated sessions and sandboxed commands on Windows
+        if: "!cancelled() && runner.os == 'Windows' && steps.electron.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
+        timeout-minutes: 9
+        run: npm run test:ai:session-worktree
       - name: Test Linux multi-root worktree selection without a model
         if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
         timeout-minutes: 5
@@ -602,6 +615,14 @@ jobs:
         if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
         timeout-minutes: 5
         run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:comparison:rerun
+      - name: Compare two selections from a real chat in isolated worktrees
+        if: "!cancelled() && steps.electron.outcome == 'success' && (runner.os == 'macOS' || (runner.os == 'Windows' && steps.sandbox.outputs.ready == 'true'))"
+        timeout-minutes: 9
+        run: npm run test:ai:comparison:turn
+      - name: Compare two selections with Linux sandboxed checks
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
+        timeout-minutes: 9
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:comparison:turn
       - name: Start a single-machine latency series
         if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
         run: echo "AI_LATENCY_SERIES=$(node -p 'crypto.randomUUID()')" >> "$GITHUB_ENV"
@@ -817,6 +838,8 @@ jobs:
             .build/ai-comparison/live/*.png
             .build/ai-comparison/rerun/report.json
             .build/ai-comparison/rerun/*.png
+            .build/ai-comparison/turn/report.json
+            .build/ai-comparison/turn/*.png
             .build/ai-workbench/report.json
             .build/ai-workbench/latency-summary.json
             .build/ai-workbench/request-detail.png

@@ -6,6 +6,11 @@
 import type { OperatingSystem } from '../../../base/common/platform.js';
 import type { ISandboxDependencyStatus, IWindowsMxcFilesystemPolicy } from '../../sandbox/common/sandboxHelperService.js';
 
+export type WindowsSandboxVersion = '0.4.0-alpha' | '0.5.0-alpha';
+export type WindowsSandboxLaunch =
+	| { readonly ready: true; readonly version: WindowsSandboxVersion }
+	| { readonly ready: false; readonly reason: 'unsupported' | 'missing' | 'launch'; readonly version?: WindowsSandboxVersion; readonly code?: string };
+
 export interface AICommandSandboxContext {
 	appRoot: string;
 	execPath: string;
@@ -17,4 +22,5 @@ export interface AICommandSandboxContext {
 	dependencies?: ISandboxDependencyStatus;
 	windowsPolicy?: IWindowsMxcFilesystemPolicy;
 	windowsEnvironment?: string[];
+	windowsLaunch?: WindowsSandboxLaunch;
 }

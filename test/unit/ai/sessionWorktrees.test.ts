@@ -13,9 +13,14 @@ import { URI } from '../../../src/vs/base/common/uri.js';
 import type { SessionWorktreeRequest } from '../../../src/vs/platform/ai/common/sessionWorktree.js';
 import { captureGitBaseline } from '../../../src/vs/platform/ai/node/gitBaseline.js';
 import { SessionWorktrees } from '../../../src/vs/platform/ai/node/sessionWorktrees.js';
+import { windowsGitInstallation, windowsGitPath } from '../../../src/vs/platform/ai/node/windowsGit.js';
 import type { LocalFileScope } from '../../../src/vs/platform/ai/node/worktreeGrants.js';
 
 suite('User-selected session worktrees in private Git repositories', () => {
+	const windows = process.platform === 'win32';
+	const helper = windows ? resolve('.build', 'ai-file', 'ai-file-win32-x64.exe') : undefined;
+	const localPath = (path: string) => windows ? windowsGitPath(path)! : path;
+	let installation: Awaited<ReturnType<typeof windowsGitInstallation>> | undefined;
 	let directory: string, source: string, storage: string;
 	let service: SessionWorktrees, scope: LocalFileScope, sender: EventEmitter;
 	const parser = 'src/parser.ts';
@@ -28,11 +33,11 @@ suite('User-selected session worktrees in private Git repositories', () => {
 	// checkouts and persistent records live inside this test's temporary parent.
 	function git(root: string, ...args: string[]) {
 		assert.equal(dirname(root), directory);
-		return execFileSync('/usr/bin/git', ['--no-optional-locks', '-c', 'core.hooksPath=/dev/null', '-c', 'core.quotePath=false',
+		return execFileSync(installation?.git ?? '/usr/bin/git', ['--no-optional-locks', '-c', 'core.autocrlf=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.quotePath=false',
 			'-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], {
-			cwd: root, shell: false, stdio: 'pipe', timeout: 5000,
+			cwd: root, shell: false, windowsHide: true, stdio: 'pipe', timeout: 10000,
 			env: {
-				PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+				...(installation?.env ?? { PATH: '/usr/bin:/bin' }), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
 				GIT_CEILING_DIRECTORIES: directory, GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0',
 			},
 		}).toString('utf8');
@@ -52,11 +57,12 @@ suite('User-selected session worktrees in private Git repositories', () => {
 	}
 
 	setup(async function () {
-		if (!['darwin', 'linux'].includes(process.platform)) { this.skip(); }
-		directory = await realpath(await mkdtemp(join(tmpdir(), 'studio 工作树 fixture-')));
+		if (windows ? process.arch !== 'x64' : !['darwin', 'linux'].includes(process.platform)) { this.skip(); }
+		if (windows) { installation = await windowsGitInstallation(); }
+		directory = localPath(await realpath(await mkdtemp(join(tmpdir(), 'studio 工作树 fixture-'))));
 		source = await repository('项目 乙');
 		storage = join(directory, 'private');
-		service = new SessionWorktrees(storage);
+		service = new SessionWorktrees(storage, helper);
 		sender = new EventEmitter();
 		scope = { sender, workspace: 'project', roots: [URI.file(source)], isCurrent: () => true };
 	});
@@ -86,7 +92,7 @@ suite('User-selected session worktrees in private Git repositories', () => {
 	}
 
 	const worktrees = (root: string) => git(root, 'worktree', 'list', '--porcelain').split('\n')
-		.filter(line => line.startsWith('worktree ')).map(line => line.slice('worktree '.length));
+		.filter(line => line.startsWith('worktree ')).map(line => localPath(line.slice('worktree '.length)));
 
 	test('only the explicitly selected root gains a detached checkout with independent index and saved bytes', async () => {
 		const first = await repository('项目 甲');
@@ -101,7 +107,8 @@ suite('User-selected session worktrees in private Git repositories', () => {
 		git(source, 'add', '--', parser, added, 'staged-delete.ts');
 		await writeFile(join(source, parser), saved);
 		await writeFile(join(source, added), bytes);
-		await chmod(join(source, added), 0o755);
+		if (windows) { git(source, 'update-index', '--chmod=+x', added); }
+		else { await chmod(join(source, added), 0o755); }
 		await unlink(join(source, 'missing.ts'));
 		await writeFile(join(source, 'new.ts'), 'ordinary untracked');
 		await mkdir(join(source, 'build'));
@@ -119,7 +126,7 @@ suite('User-selected session worktrees in private Git repositories', () => {
 		assert.equal(tree.commit, plan.baseline.commit);
 		assert.deepEqual(worktrees(first), [first]);
 		assert.deepEqual(worktrees(source), [source, tree.path]);
-		assert.equal(resolve(tree.path, git(tree.path, 'rev-parse', '--git-common-dir').trim()), join(source, '.git'));
+		assert.equal(localPath(resolve(tree.path, git(tree.path, 'rev-parse', '--git-common-dir').trim())), join(source, '.git'));
 		assert.equal(git(tree.path, 'rev-parse', 'HEAD').trim(), tree.commit);
 		assert.equal(git(tree.path, 'branch', '--show-current').trim(), '');
 		assert.equal(git(tree.path, 'ls-files', '--stage', '-z'), indexEntries);
@@ -127,7 +134,8 @@ suite('User-selected session worktrees in private Git repositories', () => {
 		assert.equal(git(tree.path, 'show', ':' + added), 'addition in index');
 		assert.equal(await readFile(join(tree.path, parser), 'utf8'), saved);
 		assert.deepEqual(await readFile(join(tree.path, added)), bytes);
-		assert.equal((await stat(join(tree.path, added))).mode & 0o100, 0o100);
+		if (windows) { assert.match(git(tree.path, 'ls-files', '--stage', '--', added), /^100755 /); }
+		else { assert.equal((await stat(join(tree.path, added))).mode & 0o100, 0o100); }
 		for (const name of ['missing.ts', 'staged-delete.ts', 'new.ts', 'build']) { await absent(join(tree.path, name)); }
 
 		await writeFile(join(tree.path, parser), 'worktree only');
@@ -224,9 +232,9 @@ suite('User-selected session worktrees in private Git repositories', () => {
 		assert.equal((await run({ kind: 'create', proposal: occupied.proposal })).ok, false);
 		assert.deepEqual(await readdir(occupied.path), []);
 		const linked = await preview();
-		await symlink(occupied.path, linked.path);
+		await symlink(occupied.path, linked.path, windows ? 'junction' : 'dir');
 		assert.equal((await run({ kind: 'create', proposal: linked.proposal })).ok, false);
-		assert.equal(await realpath(linked.path), occupied.path);
+		assert.equal(localPath(await realpath(linked.path)), occupied.path);
 		assert.deepEqual(await readdir(occupied.path), []);
 		assert.deepEqual(worktrees(source), [source]);
 	});
@@ -234,7 +242,7 @@ suite('User-selected session worktrees in private Git repositories', () => {
 	test('recognizes only a registered linked index, preserves its own baseline and never follows a changed pointer', async () => {
 		const previewed = await preview();
 		const tree = await create(previewed.proposal);
-		const window = { ...scope, roots: [URI.file(tree.path)], workspace: 'target', sender: new EventEmitter() };
+		const window = { ...scope, helper, roots: [URI.file(tree.path)], workspace: 'target', sender: new EventEmitter() };
 		const signal = new AbortController().signal;
 		const measure = () => captureGitBaseline({ ...window, linkedDirectory: () => service.linkedDirectory(window) }, signal);
 		assert.deepEqual(await captureGitBaseline(window, signal), { ok: false, reason: 'unsafe' });
@@ -268,7 +276,7 @@ suite('User-selected session worktrees in private Git repositories', () => {
 		sender.emit('destroyed');
 		sender = new EventEmitter();
 		scope = { ...scope, sender };
-		service = new SessionWorktrees(storage);
+		service = new SessionWorktrees(storage, helper);
 		const open = { kind: 'open', id: tree.id } as const;
 		const list = await run({ kind: 'list' });
 		assert.ok(list.ok && list.kind === 'list');

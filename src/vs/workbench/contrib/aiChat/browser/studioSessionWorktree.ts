@@ -9,13 +9,13 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { isAbsolute } from '../../../../base/common/path.js';
-import { isLinux, isMacintosh } from '../../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { getAIStudioIpcRenderer } from '../../../../platform/ai/common/desktopIpc.js';
+import { nativeFilePlatform } from '../../../../platform/ai/common/nativeFileRequest.js';
 import { type SessionWorktree, type SessionWorktreeRequest, type SessionWorktreeResult, worktreeIdPrefix } from '../../../../platform/ai/common/sessionWorktree.js';
 import { baselineFailureMessage } from '../../../../platform/ai/common/turnBaseline.js';
 import { IWorkspaceContextService, type IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
@@ -107,7 +107,7 @@ export class StudioSessionWorktrees extends Disposable {
 		this.modal.clear();
 		this.lookup.clear();
 		const { id, folders } = this.workspace.getWorkspace();
-		this.button.hidden = !(isLinux || isMacintosh) || !getAIStudioIpcRenderer() || !folders.some(folder => folder.uri.scheme === Schemas.file);
+		this.button.hidden = !nativeFilePlatform || !getAIStudioIpcRenderer() || !folders.some(folder => folder.uri.scheme === Schemas.file);
 		this.button.classList.remove('studio-worktree-current');
 		if (this.button.hidden || folders.length !== 1 || !this.trust.isWorkspaceTrusted() || !worktreeIdPrefix(folders[0].uri.fsPath)) { return; }
 		// List reads the window's own records. Only an explicit preview can

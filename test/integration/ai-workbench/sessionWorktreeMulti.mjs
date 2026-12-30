@@ -4,13 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { launchDesktop } from '../ai-index/desktop.mjs';
+import { workbenchFsPath } from './paths.mjs';
+import { git, worktreePaths as paths } from './worktreeGit.mjs';
 
-const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'studio-tree-multi-')));
+const tmp = workbenchFsPath(await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'studio-tree-multi-'))));
 const workspace = path.join(tmp, '两个仓库.code-workspace');
 const folders = ['甲 项目', '乙 项目'].map(name => ({ name, path: path.join(tmp, name) }));
 const [first, second] = folders.map(folder => folder.path);
@@ -19,12 +20,6 @@ const evidence = path.resolve('.build/ai-session-worktree-multi');
 const report = { platform: process.platform, arch: process.arch, fixture: 'Two temporary Git roots, no model configured', checks: [], screenshots: [], passed: false, errors: 0, modelRequests: 0 };
 let app, page;
 
-function git(cwd, ...args) {
-	return execFileSync('/usr/bin/git', ['--no-optional-locks', ...args], { cwd, encoding: 'utf8', timeout: 10000,
-		env: { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
-			GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' } });
-}
-const paths = cwd => git(cwd, 'worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
 const head = cwd => git(cwd, 'rev-parse', 'HEAD').trim();
 const index = cwd => fs.readFile(path.join(cwd, '.git/index'));
 const file = cwd => path.join(cwd, 'parser.ts');

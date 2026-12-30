@@ -59,6 +59,11 @@ suite('Explicit verification of one personal rule', () => {
 		await files.writeFile(uri, typeof value === 'string' ? VSBuffer.fromString(value) : value);
 		await updated;
 	};
+	const removeRule = async () => {
+		const removed = Event.toPromise(Event.filter(files.onDidFilesChange, event => event.affects(rule)));
+		await files.del(rule);
+		await removed;
+	};
 	const changePolicy = () => configuration.onDidChangeConfigurationEmitter.fire(
 		upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === toolPermissionsSetting }));
 
@@ -98,9 +103,7 @@ suite('Explicit verification of one personal rule', () => {
 	}
 
 	test('an absent global rule never grants a body read and monitors both fixed names only after verification', async () => {
-		const removed = Event.toPromise(Event.filter(files.onDidFilesChange, event => event.affects(rule)));
-		await files.del(rule);
-		await removed;
+		await removeRule();
 		const empty = await absent();
 		const legacy = URI.joinPath(home, '.ai-studio/CLAUDE.md');
 		const review = start({ binding: empty });
@@ -191,7 +194,7 @@ suite('Explicit verification of one personal rule', () => {
 		await write(legacy, raw);
 		assert.equal(await start({ binding: old }).compare(CancellationToken.None), 'unavailable');
 		assert.deepEqual(reads, []);
-		await files.del(rule);
+		await removeRule();
 		assert.equal(await start().compare(CancellationToken.None), 'unavailable');
 		assert.equal(await start({ binding: old, isDirty: uri => uri.path === rule.path }).compare(CancellationToken.None), 'unavailable');
 		assert.deepEqual(reads, []);
@@ -265,7 +268,7 @@ suite('Explicit verification of one personal rule', () => {
 			assert.equal(await start().compare(CancellationToken.None), 'unavailable');
 		}
 		files.stat = stat;
-		await files.del(rule);
+		await removeRule();
 		assert.equal(await start().compare(CancellationToken.None), 'unavailable');
 		assert.deepEqual([reads, watched], [[], []]);
 	});
@@ -304,7 +307,7 @@ suite('Explicit verification of one personal rule', () => {
 	test('invalidates on deletion, ignores late notifications and never reopens a stale source', async () => {
 		const review = start();
 		assert.equal(await review.compare(CancellationToken.None), 'same');
-		await files.del(rule);
+		await removeRule();
 		assert.equal(stale, 1);
 		assert.equal(review.current(), false);
 		assert.deepEqual(watched, []);

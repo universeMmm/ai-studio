@@ -15,6 +15,7 @@ import { isGitInputMatches, isGitInputRange, maxGitInputPrefixBytes, type GitInp
 import type { InputRecord } from '../../../../platform/ai/common/inputRecord.js';
 import { submittedGitInputs, submittedQuestion } from '../../../../platform/ai/common/startReview.js';
 import { isVerifiableStart } from '../../../../platform/ai/common/turnContents.js';
+import { isTurnPairSource } from '../../../../platform/ai/common/turnPair.js';
 import type { IEditorService } from '../../../services/editor/common/editorService.js';
 import type { IChatRequestVariableEntry } from '../../chat/common/attachments/chatVariableEntries.js';
 import { gitInputTextMatches, inputPath } from './studioGitInputs.js';
@@ -27,6 +28,21 @@ interface OriginalSelection {
 	readonly version: string;
 	readonly range: Interval;
 	readonly bytes: number;
+}
+
+/** Fresh text-only attempts. The original question and a single explicit
+ * selection must have reached the same complete, ordinary request. */
+export function canCompareTurn(record: InputRecord | undefined): boolean {
+	if (!record || record.limited || record.cancelled || record.stopped || record.retryOf !== undefined
+		|| record.question?.v !== 1 || !submittedQuestion(record) || record.attempts.length !== 1
+		|| record.question.attempt !== record.gitInputs?.attempt || submittedGitInputs(record).length !== 1
+		|| record.project?.disabled || record.historyInput || record.inlineInputs || record.projectTemplate || record.projectMemory
+		|| record.userMemory || record.projectSkills || record.sessionRead || record.sessionVersion || record.gitContext) { return false; }
+	const attempt = record.attempts[0];
+	return !attempt.images && !attempt.toolResults && !attempt.pauseUpdate && !attempt.compaction && !attempt.sessionReading
+		&& record.sources.length === 2 && record.sources.some(item => item.kind === 'instruction')
+		&& record.sources.some(item => item.kind === 'selection')
+		&& record.sources.every((item, index) => item.treatment === 'included' && attempt.scope?.sources[index] === 'included');
 }
 
 /** Only called after matching the native attachments to the submitted
@@ -57,7 +73,8 @@ export interface SelectionDifference {
 
 /** The editor is only a source of coordinates and text to compare. Git
  * supplies independent bindings for the submitted range, current range and
- * entire file from one read. Never return file names, code or an edit grant. */
+ * entire file from one read. The comparison exposes coordinates only.
+ * A separate consent action can request a reverified in-memory text copy. */
 export function watchTurnSelection(editors: Pick<IEditorService, 'activeTextEditorControl' | 'onDidActiveEditorChange'>,
 	root: URI, source: OriginalSelection, lifetime: DisposableStore, invalidate: () => void) {
 	const editor = editors.activeTextEditorControl;
@@ -106,5 +123,11 @@ export function watchTurnSelection(editors: Pick<IEditorService, 'activeTextEdit
 			: b.start < a.end && a.start < b.end ? 'overlap' : 'separate';
 		return { original: { range: source.range, bytes: source.bytes }, current: { range, bytes }, relation };
 	};
-	return { queries, current, compare, tooLarge: model.getValueLength() > maxAttemptTextLength };
+	const eligible = isTurnPairSource(path) && !equals(range, source.range);
+	const read = async (matches: readonly GitInputMatch[], allowed: () => boolean) => {
+		if (!eligible || !await compare(matches, allowed) || !current() || !allowed()) { return; }
+		const before = model.getValue();
+		return new TextEncoder().encode(before).byteLength <= maxAttemptTextLength ? { uri, path, before } : undefined;
+	};
+	return { queries, current, compare, read, eligible, tooLarge: model.getValueLength() > maxAttemptTextLength };
 }

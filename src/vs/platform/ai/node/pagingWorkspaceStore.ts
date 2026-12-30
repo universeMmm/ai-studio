@@ -22,8 +22,30 @@ type Entry = {
 };
 
 async function readAll(repos: PagingRepositories, signal: AbortSignal): Promise<States> {
-	const [source, A, B] = await Promise.all((['source', 'A', 'B'] as const).map(key => repos.observe(key, signal)));
-	return { source, A, B };
+	const [source, A, B] = await Promise.allSettled((['source', 'A', 'B'] as const).map(key => repos.observe(key, signal)));
+	if (source.status === 'rejected' || A.status === 'rejected' || B.status === 'rejected') { throw new Error('Cannot verify all repositories'); }
+	return { source: source.value, A: A.value, B: B.value };
+}
+
+function pendingWrite(operation: PagingOperation, entry: Entry, states: States): { side: PagingLocation; text: string } | undefined {
+	let side: PagingLocation;
+	let text: string;
+	if (operation.type === 'patch') {
+		if (!entry.next || operation.side !== entry.next || typeof operation.text !== 'string' || !operation.text
+			|| operation.text.length > 65536 || Buffer.byteLength(operation.text) > 65536 || operation.text.includes('\0')) { return undefined; }
+		side = entry.next;
+		text = operation.text;
+	} else if (operation.type === 'adopt') {
+		if (entry.next || entry.applied || typeof operation.proposal !== 'string' || !isUUID(operation.proposal)
+			|| (operation.side !== 'A' && operation.side !== 'B') || operation.revision !== states[operation.side].revision) { return undefined; }
+		side = 'source';
+		text = states[operation.side].text;
+		if (text === pagingComparison.before) { return undefined; }
+	} else if (operation.type === 'undo' && entry.applied && operation.proposal === entry.applied) {
+		side = 'source';
+		text = pagingComparison.before;
+	} else { return undefined; }
+	return { side, text };
 }
 
 function versions(states: States): PagingVersions {
@@ -71,6 +93,8 @@ export class PagingWorkspaceStore {
 			}
 			const { repos, states } = entry;
 			if (!repos || entry.sealed) { return closed; }
+			const pending = states && pendingWrite(operation, entry, states);
+			if (operation.type !== 'create' && operation.type !== 'inspect' && !pending) { return conflict; }
 			const current = await readAll(repos, active);
 			active.throwIfAborted();
 			if (operation.type === 'create' && Object.values(current).some(state => state.text !== pagingComparison.before || state.baseline.changed)) { return conflict; }
@@ -80,24 +104,8 @@ export class PagingWorkspaceStore {
 				return { ok: true, directory: repos.directory, versions: versions(current) };
 			}
 			if (!states) { return closed; }
-			let side: PagingLocation;
-			let text: string;
-			if (operation.type === 'patch') {
-				if (!entry.next || operation.side !== entry.next || typeof operation.text !== 'string' || !operation.text
-					|| operation.text.length > 65536 || Buffer.byteLength(operation.text) > 65536 || operation.text.includes('\0')) { return conflict; }
-				side = entry.next;
-				text = operation.text;
-			} else if (operation.type === 'adopt') {
-				if (entry.next || entry.applied || typeof operation.proposal !== 'string' || !isUUID(operation.proposal)
-					|| (operation.side !== 'A' && operation.side !== 'B') || operation.revision !== states[operation.side].revision) { return conflict; }
-				side = 'source';
-				text = states[operation.side].text;
-				if (text === pagingComparison.before) { return conflict; }
-			} else if (operation.type === 'undo' && entry.applied && operation.proposal === entry.applied) {
-				side = 'source';
-				text = pagingComparison.before;
-			} else { return conflict; }
-
+			if (!pending) { return conflict; }
+			const { side, text } = pending;
 			if (states[side].text !== text) {
 				writing = true;
 				const result = await repos.replace(side, states[side].revision, text, active);

@@ -24,6 +24,7 @@ import type { AIMessageContent, SubAgentType } from '../../../src/vs/platform/ai
 import { toolPermissionsSetting } from '../../../src/vs/platform/ai/common/toolPermissions.js';
 import type { CommandApprovalHandler, CommandApprovalScope } from '../../../src/vs/platform/ai/common/toolRuntime.js';
 import type { AICommandOptions } from '../../../src/vs/platform/ai/node/commandRunner.js';
+import { windowsCommandPaths } from '../../../src/vs/platform/ai/node/windowsCommandSandbox.js';
 import { DiffStore } from '../../../src/vs/workbench/contrib/aiDiffApply/browser/diffStore.js';
 import { createAgentDeps, createTestAgent } from './helpers/testMocks.js';
 
@@ -653,23 +654,45 @@ suite('AI command sandbox policy', () => {
 		assert.equal(await files.exists(URI.file(context.tempDir)), false);
 	});
 
-	test('Windows MXC uses block-by-default networking and no profile startup', async () => {
-		context.os = OperatingSystem.Windows; context.shell = 'powershell.exe';
-		context.windowsPolicy = { readonlyPaths: ['C:\\Windows'], readwritePaths: [] }; context.windowsEnvironment = ['PATH=C:\\Windows'];
-		await withAICommandSandbox('echo hello', root.fsPath, [root], files, log, undefined, false, async (command, args) => {
-			assert.equal(command, 'powershell.exe'); assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command']);
-			const directory = await files.resolve(URI.file(context.tempDir));
-			const config = JSON.parse((await files.readFile(directory.children![0].resource)).value.toString());
-			assert.equal(config.version, '0.5.0-alpha');
-			assert.deepEqual(config.network, { defaultPolicy: 'block', enforcementMode: 'capabilities' });
-			assert.deepEqual(config.processContainer.capabilities, []);
-			assert.equal(config.processContainer.name, config.containerId);
-			assert.deepEqual(config.ui, { disable: true, clipboard: 'none', injection: false });
-			assert.deepEqual(config.lifecycle, { destroyOnExit: true, preservePolicy: false });
-			assert.match(config.containerId, /^ai-studio-[a-f\d-]+$/);
-			assert.match(config.process.commandLine, /-NoProfile -NonInteractive -EncodedCommand /);
-			assert.equal(Buffer.from(config.process.commandLine.split(' ').at(-1), 'base64').toString('utf16le'), 'echo hello');
-			assert.ok(config.filesystem.readwritePaths.every((path: string) => /workspace|tmp[\\/]command/.test(path)));
-		});
+	test('Windows excludes drive roots, private profiles, temp, system ACL changes and unrelated SDK paths', () => {
+		const paths = ['C:\\', 'C:\\Users', 'C:\\Users\\user\\bin', 'C:\\Windows\\System32', 'D:\\Temp', 'D:\\Tools', 'D:\\Tools\\..', 'E:\\Other'];
+		const result = windowsCommandPaths(paths, paths.slice(0, -1).join(';') + ';.;;\\\\server\\dir;C:foo', 'C:\\Windows', ['c:\\Users\\USER', 'D:\\temp\\files']);
+		assert.deepEqual(result.tools, ['C:\\Windows\\System32', 'D:\\Tools']);
+		assert.deepEqual(result.readonlyPaths, ['D:\\Tools']);
 	});
+
+	test('missing or rejected Windows launch proof never dispatches a user command and still removes scratch data', async () => {
+		context.os = OperatingSystem.Windows;
+		for (const reason of [undefined, 'unsupported', 'missing', 'launch'] as const) {
+			context.windowsLaunch = reason && { ready: false, reason, code: '0x80070002' };
+			await files.createFolder(URI.file(context.tempDir));
+			await assert.rejects(withAICommandSandbox('echo hello', root.fsPath, [root], files, log, undefined, false,
+				async () => assert.fail('must not run')), reason === 'unsupported' ? /不支持/ : reason === 'missing' ? /找不到/ : /未能启动/);
+			assert.equal(await files.exists(URI.file(context.tempDir)), false);
+		}
+	});
+
+	for (const version of ['0.4.0-alpha', '0.5.0-alpha'] as const) {
+		test('Windows MXC uses block-by-default networking and no profile startup on ' + version, async () => {
+			context.windowsLaunch = { ready: true, version };
+			context.os = OperatingSystem.Windows; context.shell = 'powershell.exe';
+			context.windowsPolicy = { readonlyPaths: ['C:\\Windows'], readwritePaths: [] }; context.windowsEnvironment = ['PATH=C:\\Windows'];
+			await withAICommandSandbox('echo hello', root.fsPath, [root], files, log, undefined, false, async (command, args) => {
+				assert.equal(command, 'powershell.exe'); assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command']);
+				const directory = await files.resolve(URI.file(context.tempDir));
+				const config = JSON.parse((await files.readFile(directory.children![0].resource)).value.toString());
+				assert.equal(config.version, version);
+				assert.deepEqual(config.network, { defaultPolicy: 'block', enforcementMode: 'capabilities' });
+				const container = version === '0.4.0-alpha' ? config.appContainer : config.processContainer;
+				assert.deepEqual(container.capabilities, []);
+				assert.equal(container.name, config.containerId);
+				assert.deepEqual(config.ui, { disable: true, clipboard: 'none', injection: false });
+				assert.deepEqual(config.lifecycle, { destroyOnExit: true, preservePolicy: false });
+				assert.match(config.containerId, /^ai-studio-[a-f\d-]+$/);
+				assert.match(config.process.commandLine, /-NoProfile -NonInteractive -EncodedCommand /);
+				assert.equal(Buffer.from(config.process.commandLine.split(' ').at(-1), 'base64').toString('utf16le'), 'echo hello');
+				assert.ok(config.filesystem.readwritePaths.every((path: string) => /workspace|tmp[\\/]command/.test(path)));
+			});
+		});
+	}
 });

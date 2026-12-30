@@ -167,7 +167,7 @@ async function close() {
 }
 
 async function selectFile(file) {
-	await chooseNavigationItem(page, '项目工作流…');
+	await chooseNavigationItem(page, '项目工作流…', false);
 	const picker = page.locator('.quick-input-widget:visible');
 	await picker.locator('.quick-input-title').filter({ hasText: '选择项目工作流' }).waitFor();
 	await picker.locator('.monaco-list-row:visible').filter({ hasText: file }).first().click();

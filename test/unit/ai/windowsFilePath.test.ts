@@ -10,12 +10,22 @@ import { nativeFilePlatform, type NativeFileRequest } from '../../../src/vs/plat
 import { isWithinFileRoot, physicalFile, samePhysicalFile } from '../../../src/vs/platform/ai/common/physicalFile.js';
 import { isWindowsFileRelative, isWindowsFileRoot, sameWindowsFilePath } from '../../../src/vs/platform/ai/common/windowsFilePath.js';
 import { nativeFileHelperName } from '../../../src/vs/platform/ai/node/nativeFile.js';
+import { windowsGitPath } from '../../../src/vs/platform/ai/node/windowsGit.js';
 
 suite('Windows native file path rules', () => {
 	test('the host and its helper name support Windows x64 without changing POSIX names', () => {
 		const windows = process.platform === 'win32';
 		assert.equal(nativeFilePlatform, process.platform === 'darwin' || process.platform === 'linux' || windows && process.arch === 'x64');
 		assert.equal(nativeFileHelperName, 'ai-file-' + process.platform + '-' + process.arch + (windows ? '.exe' : ''));
+	});
+
+	test('Git pointers preserve every component and normalize only slashes and drive letters', () => {
+		assert.equal(windowsGitPath('D:/Git Repo/乙/.git/worktrees/Branch-A'), 'd:\\Git Repo\\乙\\.git\\worktrees\\Branch-A');
+		assert.equal(windowsGitPath('d:\\Git Repo/乙/.git'), 'd:\\Git Repo\\乙\\.git');
+		for (const value of ['relative', 'C:relative', 'D:/path/../dst', 'D:/path//dst', 'D:/path/NUL', 'D:/path/file:stream',
+			'//server/share/repo', '//?/C:/repo', 'D:/root/PROJEC~1', 'D:/path/a\n']) {
+			assert.equal(windowsGitPath(value), undefined, value);
+		}
 	});
 
 	test('accepts only absolute local drives and uses slash-separated paths below the root', () => {

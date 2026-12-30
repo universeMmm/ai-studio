@@ -113,6 +113,8 @@ export interface AttemptComparison {
 	/** Eligibility for a user-selected preview only. Never authorizes applying a patch. */
 	readonly preview: Readonly<Record<AttemptSide, boolean>>;
 	readonly winner?: AttemptSide;
+	/** The historical patch remains comparable, but writing it requires a separate current-content review. */
+	readonly requiresReview?: 'dirty' | 'changed';
 }
 
 const digest = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);

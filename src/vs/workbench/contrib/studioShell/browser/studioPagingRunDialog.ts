@@ -10,8 +10,9 @@ import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '..
 import { isLinux, isMacintosh } from '../../../../base/common/platform.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IAIModelService } from '../../../../platform/ai/browser/aiModelService.js';
-import { pagingRunCommand } from '../../../../platform/ai/browser/pagingCheck.js';
+import { pagingRunCommand, turnCheckCommand } from '../../../../platform/ai/browser/pagingCheck.js';
 import type { AttemptRange } from '../../../../platform/ai/common/attemptComparison.js';
+import { nativeFilePlatform } from '../../../../platform/ai/common/nativeFileRequest.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import './media/studioPagingRun.css';
 
@@ -27,21 +28,27 @@ type Start = (id: string, signal: AbortSignal, approve: ApprovePagingStep,
 export class StudioPagingRunDialog extends Disposable {
 	constructor(
 		parent: HTMLElement,
-		start: Start,
+		input: Start | { run: Start; trigger: HTMLButtonElement; leave(): void },
 		@IAIModelService models: IAIModelService,
 		@ICommandService commands: ICommandService,
 	) {
 		super();
-		if (!isMacintosh && !isLinux) { return; }
-		const trigger = dom.append(parent, $<HTMLButtonElement>('button.compare-rerun', { type: 'button', 'aria-haspopup': 'dialog' },
+		const turn = typeof input === 'function' ? undefined : input;
+		const start = typeof input === 'function' ? input : input.run;
+		const heading = turn ? '比较两个选区' : '重跑分页案例';
+		if (turn ? !nativeFilePlatform : !isMacintosh && !isLinux) {
+			turn?.trigger.remove();
+			return;
+		}
+		const trigger = turn?.trigger ?? dom.append(parent, $<HTMLButtonElement>('button.compare-rerun', { type: 'button', 'aria-haspopup': 'dialog' },
 			renderIcon(Codicon.play), '用我的模型重跑…'));
 		const retained = $('.paging-retained');
-		parent.after(retained);
+		(turn?.trigger ?? parent).after(retained);
 		this._register(toDisposable(() => retained.remove()));
 		const onRetained = (reveal: () => Promise<void>) => {
 			if (!retained.parentElement) { return; }
 			const row = dom.append(retained, $('.paging-notice'));
-			const message = dom.append(row, $('span', { role: 'status' }, '重跑已停止。已写入的方案保留在系统临时目录中。'));
+			const message = dom.append(row, $('span', { role: 'status' }, turn ? '已停止，工作树保留在项目旁。' : '重跑已停止。已写入的方案保留在系统临时目录中。'));
 			const view = dom.append(row, $('button', { type: 'button' }, renderIcon(Codicon.folderOpened), '查看目录'));
 			const dismiss = dom.append(row, $('button', { type: 'button', 'aria-label': '关闭提示，保留临时目录' }, renderIcon(Codicon.close)));
 			const listeners = this._register(new DisposableStore());
@@ -61,9 +68,11 @@ export class StudioPagingRunDialog extends Disposable {
 		const content = dom.append(dialog, $('.paging-content'));
 		const unavailable = dom.append(content, $('section.paging-unavailable', undefined,
 			$('p', undefined, '重跑需要已配置的 OpenAI 兼容模型。选择模型后，返回这里再开始。'),
-			$('p', undefined, '离线查看和导出案例无需连接模型。')));
+			$('p', undefined, turn ? '核对原提问和两个选区无需连接模型。' : '离线查看和导出案例无需连接模型。')));
 		const setup = dom.append(content, $('section.paging-setup'));
-		dom.append(setup, $('p', undefined, '先运行 A，再运行 B。模型会收到固定系统提示、案例问题和选区，可能产生费用。每次发送和检查新代码前都要确认。'));
+		dom.append(setup, $('p', undefined, turn
+			? '先用原选区 A，再用当前选区 B。两次新请求都将发送系统提示、原提问、替换要求、相对路径和对应选区，可能产生费用。不会重放历史和工具。'
+			: '先运行 A，再运行 B。模型会收到固定系统提示、案例问题和选区，可能产生费用。每次发送和检查新代码前都要确认。'));
 		const options = dom.append(setup, $('.paging-options'));
 		const model = $<HTMLInputElement>('input.paging-model', { type: 'checkbox' });
 		const modelName = $('strong');
@@ -71,8 +80,10 @@ export class StudioPagingRunDialog extends Disposable {
 		dom.append(options, $('label', undefined, model, $('span', undefined, modelName, identifier)));
 		const directory = $<HTMLInputElement>('input.paging-directory', { type: 'checkbox' });
 		const folder = $('code');
-		dom.append(options, $('label', undefined, directory, $('span', undefined, $('strong', undefined, '新建系统临时目录'), folder)));
-		dom.append(setup, $('p', undefined, '原始代码、A 和 B 各用一份独立副本。保留有改动的目录，当前项目不受影响。'));
+		dom.append(options, $('label', undefined, directory, $('span', undefined, $('strong', undefined, turn ? '允许读取文件并新建两个 Git 工作树' : '新建系统临时目录'), folder)));
+		dom.append(setup, $('p', undefined, turn
+			? '在同一起点分别运行项目测试。每次发送、写入和检查前都需确认。保留有改动的工作树，采纳前不改原文件。'
+			: '原始代码、A 和 B 各用一份独立副本。保留有改动的目录，当前项目不受影响。'));
 		const approval = dom.append(content, $('section.paging-approval'));
 		const instruction = dom.append(approval, $('p', { id: generateUuid() }));
 		const question = dom.append(approval, $('p.paging-question', { id: generateUuid() }));
@@ -82,7 +93,7 @@ export class StudioPagingRunDialog extends Disposable {
 		const full = $('pre.paging-full', { tabindex: 0, 'aria-label': '用户消息' });
 		const messages = dom.append(approval, $<HTMLDetailsElement>('details.paging-messages', undefined,
 			$('summary', undefined, renderIcon(Codicon.chevronRight), '查看完整消息'), $('h3', undefined, '用户消息'), full, $('h3', undefined, '系统提示'), system));
-		const command = dom.append(content, $('.paging-command', undefined, $('span', undefined, '只读、断网沙箱'), $('code', undefined, pagingRunCommand)));
+		const command = dom.append(content, $('.paging-command', undefined, $('span', undefined, '只读、断网沙箱'), $('code', undefined, turn ? turnCheckCommand : pagingRunCommand)));
 		const status = dom.append(content, $('p.paging-status', { role: 'status', tabindex: -1 }));
 		const actions = dom.append(dialog, $('.paging-actions'));
 		const cancel = dom.append(actions, $<HTMLButtonElement>('button.paging-cancel', { type: 'button' }));
@@ -104,7 +115,7 @@ export class StudioPagingRunDialog extends Disposable {
 			connection = models.connection;
 			modelId = models.currentModelId;
 			const ready = eligible();
-			title.textContent = ready ? '重跑分页案例' : '先选择一个模型';
+			title.textContent = ready ? heading : '先选择一个模型';
 			unavailable.hidden = manage.hidden = ready;
 			setup.hidden = command.hidden = begin.hidden = !ready;
 			approval.hidden = allow.hidden = true;
@@ -113,7 +124,7 @@ export class StudioPagingRunDialog extends Disposable {
 			model.disabled = directory.disabled = !ready;
 			modelName.textContent = ready ? '使用 ' + models.currentModelName : '';
 			identifier.textContent = ready ? '模型 ID · ' + modelId : '';
-			folder.textContent = 'ai-studio-paging-' + id;
+			folder.textContent = turn ? '当前项目同级目录 · A 和 B' : 'ai-studio-paging-' + id;
 			status.textContent = error;
 			update();
 			content.scrollTop = 0;
@@ -154,6 +165,7 @@ export class StudioPagingRunDialog extends Disposable {
 		this._register(dom.addDisposableListener(manage, 'click', async () => {
 			if (running || !dialog.open || manage.hidden) { return; }
 			dismiss(true);
+			turn?.leave();
 			try {
 				await commands.executeCommand('chat.modelConfiguration.open');
 			} catch {
@@ -184,7 +196,7 @@ export class StudioPagingRunDialog extends Disposable {
 			const active = () => running === controller && dialog.open && !controller.signal.aborted;
 			const progress = (message: string) => {
 				if (!active() || pending) { return; }
-				title.textContent = '重跑分页案例';
+				title.textContent = heading;
 				status.textContent = message;
 			};
 			const approve: ApprovePagingStep = async (request, step) => {
@@ -195,7 +207,7 @@ export class StudioPagingRunDialog extends Disposable {
 				approval.dataset.side = side;
 				approval.dataset.kind = kind;
 				title.textContent = '方案 ' + side + (send ? ' · 发送前确认' : ' · 检查前确认');
-				instruction.textContent = send ? '起始代码检查完成后，将以下内容发送到 ' + modelId + '。'
+				instruction.textContent = send ? (turn ? '在工作树中运行项目测试，复现失败后将以下内容发送到 ' : '起始代码检查完成后，将以下内容发送到 ') + modelId + '。'
 					: '确认后，将以下代码写入方案 ' + side + ' 的临时副本，并在只读沙箱中复验。';
 				question.hidden = file.hidden = messages.hidden = !send;
 				if (request.kind === 'send') {
@@ -222,7 +234,7 @@ export class StudioPagingRunDialog extends Disposable {
 			setup.hidden = begin.hidden = command.hidden = true;
 			cancel.textContent = '停止';
 			cancel.focus();
-			progress('正在创建临时目录…');
+			progress(turn ? '正在核对起点并建立工作树…' : '正在创建临时目录…');
 			let error = '';
 			try { await start(id, controller.signal, approve, progress, onRetained); }
 			catch (e) { error = e instanceof Error && e.message || '未能完成重跑，请稍后再试。'; }

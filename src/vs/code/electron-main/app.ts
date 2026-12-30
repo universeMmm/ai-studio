@@ -45,6 +45,8 @@ import { ExternalFileGrants } from '../../platform/ai/node/externalFileGrants.js
 import type { ExternalFileRequest } from '../../platform/ai/common/externalFileAccess.js';
 import { type LocalFileScope, WorktreeGrants } from '../../platform/ai/node/worktreeGrants.js';
 import { SessionWorktrees } from '../../platform/ai/node/sessionWorktrees.js';
+import { TurnPairStore } from '../../platform/ai/node/turnPairStore.js';
+import type { TurnPairOperation } from '../../platform/ai/common/turnPair.js';
 import type { SessionWorktreeRequest } from '../../platform/ai/common/sessionWorktree.js';
 import { nativeFilePlatform, type NativeFileRequest } from '../../platform/ai/common/nativeFileRequest.js';
 import { nativeFileHelperName } from '../../platform/ai/node/nativeFile.js';
@@ -684,7 +686,23 @@ export class CodeApplication extends Disposable {
 			}
 			return schedules.request({ ...current, isCurrent: () => current.isCurrent() && window.profile?.id === profile }, root, profile, request);
 		});
-		const sessionWorktrees = new SessionWorktrees(join(this.environmentMainService.userDataPath, 'studio-worktrees'));
+		const fileHelper = join(this.environmentMainService.appRoot, this.environmentMainService.isBuilt ? '' : '.build',
+			'ai-file', nativeFileHelperName);
+		const sessionWorktrees = new SessionWorktrees(join(this.environmentMainService.userDataPath, 'studio-worktrees'), fileHelper);
+		const turnPairs = new TurnPairStore(sessionWorktrees, fileHelper);
+		validatedIpcMain.handle('vscode:ai-studio:turnPair', async (event, request: string, workspace: string, id: string, operation: TurnPairOperation) => {
+			const denied = { ok: false, reason: 'closed' } as const;
+			if (!nativeFilePlatform || typeof request !== 'string' || !isUUID(request)) { return denied; }
+			return withCancellation(event.sender, request, async signal => {
+				const scope = await localScope(event);
+				if (!scope || scope.workspace !== workspace || scope.roots.length !== 1) { return denied; }
+				return turnPairs.run(scope, id, operation, signal, async () => {
+					const current = await localScope(event);
+					return !!current && current.workspace === workspace && current.isCurrent() && scope.isCurrent()
+						&& current.roots.length === 1 && current.roots[0].toString() === scope.roots[0].toString();
+				});
+			});
+		});
 		validatedIpcMain.handle('vscode:ai-studio:gitBaseline', async (event, id: string, workspace: string, root: string, queries: unknown, expectedRepository?: unknown, inspect?: unknown) => {
 			const denied = { baseline: { ok: false, reason: 'scope' }, matches: [] } as const;
 			if (typeof id !== 'string' || !isUUID(id) || !isGitInputQueryList(queries)
@@ -697,7 +715,7 @@ export class CodeApplication extends Disposable {
 			return withCancellation(event.sender, id, async signal => {
 				const scope = await localScope(event);
 				if (!agrees(scope)) { return denied; }
-				const checkout = { ...scope, linkedDirectory: () => sessionWorktrees.linkedDirectory(scope) };
+				const checkout = { ...scope, helper: fileHelper, linkedDirectory: () => sessionWorktrees.linkedDirectory(scope) };
 				const result = inspect !== undefined ? await inspectTurnContents(checkout, signal, inspect, queries)
 					: await captureGitInputs(checkout, signal, queries, expectedRepository);
 				const current = await localScope(event);
@@ -733,8 +751,6 @@ export class CodeApplication extends Disposable {
 				worktrees.release(event.sender, path);
 			}
 		});
-		const fileHelper = join(this.environmentMainService.appRoot, this.environmentMainService.isBuilt ? '' : '.build',
-			'ai-file', nativeFileHelperName);
 		const paging = new PagingWorkspaceStore(this.environmentMainService.tmpDir.fsPath, fileHelper);
 		validatedIpcMain.handle('vscode:ai-studio:paging', async ({ sender, senderFrame }, requestId: string, id: string, operation: PagingOperation) => {
 			const window = this.windowsMainService?.getWindowByWebContents(sender);
