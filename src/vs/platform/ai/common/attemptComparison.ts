@@ -25,6 +25,8 @@ export interface AttemptRange {
  * instructions, tools and every other delivered input in order. */
 export interface AttemptInputs {
 	readonly model: string;
+	/** Set only for a host-approved model change with the identical selected input. */
+	readonly modelPair?: string;
 	readonly parameters: string;
 	readonly permissions: string;
 	readonly fixed: string;
@@ -218,7 +220,12 @@ function inputDifferences(a: AttemptInputs, b: AttemptInputs,
 	if (a.complete !== true) { block('unverifiedInputs', 'A'); }
 	if (b.complete !== true) { block('unverifiedInputs', 'B'); }
 	if (!Array.isArray(a.selections) || !Array.isArray(b.selections)) { block('unverifiedInputs'); return []; }
-	if (!same(a.model, b.model)) { block('differentModel'); }
+	const paired = a.modelPair !== undefined || b.modelPair !== undefined;
+	if (paired) {
+		if (!a.modelPair || !b.modelPair || !same(a.modelPair, b.modelPair)
+			|| !digest(a.model) || !digest(b.model) || a.model === b.model) { block('differentModel'); }
+		if (a.selections.length !== 1 || b.selections.length !== 1) { block('selectionCount'); }
+	} else if (!same(a.model, b.model)) { block('differentModel'); }
 	if (!same(a.parameters, b.parameters)) { block('differentParameters'); }
 	if (!same(a.permissions, b.permissions)) { block('differentPermissions'); }
 	if (!same(a.fixed, b.fixed)) { block('differentInputs'); }
@@ -247,7 +254,8 @@ function inputDifferences(a: AttemptInputs, b: AttemptInputs,
 		const changedRange = !A || !B || !sameRange(A, B);
 		const changedDelivery = first?.delivered !== second?.delivered;
 		if (!A || !B || !digest(first.delivered) || !digest(second.delivered) || changedRange !== changedDelivery) { block('unverifiedInputs'); }
-		if (changedRange || changedDelivery) { inputs.push({ index: i, A, B }); }
+		if (paired && (changedRange || changedDelivery)) { block('differentInputs'); }
+		if (paired || changedRange || changedDelivery) { inputs.push({ index: i, A, B }); }
 	}
 	if (inputs.length !== 1) { block('selectionCount'); }
 	if (hasFileAncestor(originals)) { block('invalidPatch'); }

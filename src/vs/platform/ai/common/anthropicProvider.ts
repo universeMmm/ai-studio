@@ -11,7 +11,7 @@
 import { decodeToolArguments, ModelTurnError } from './toolRuntime.js';
 import { providerEvents } from './providerEvents.js';
 import { AIKeylessEndpoint, getModelRequestKey } from './aiSecurityConfiguration.js';
-import { describeUnexpectedModelStop, modelEndpoint, parseModelEvent, postModelRequest } from './modelTransport.js';
+import { attemptCharge, describeUnexpectedModelStop, modelEndpoint, parseModelEvent, postModelRequest } from './modelTransport.js';
 import { ModelRequestTrace } from './modelRequestTrace.js';
 import { applyAnthropicEffort } from './aiReasoning.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
@@ -60,7 +60,11 @@ export class AnthropicProvider extends Disposable implements IAIProvider {
 
 	private async _streamChat(messages: AIMessage[], tools: AITool[], options: AIRequestOptions, callbacks: AIStreamCallbacks, signal: AbortSignal): Promise<void> {
 		const trace = options.onRequestTrace && new ModelRequestTrace(this.id, options.onRequestTrace);
+		const comparison = options.singleTextComparison;
 		try {
+			if (!!comparison !== !!trace?.isTextPair || comparison && (options.model !== this.modelId || options.cacheSystemPrompt !== false)) {
+				throw new Error('Comparison request changed.');
+			}
 			const body: Record<string, unknown> = {
 				model: this.modelId,
 				max_tokens: options.maxTokens || 16000,
@@ -79,6 +83,7 @@ export class AnthropicProvider extends Disposable implements IAIProvider {
 
 			const calls = new Map<number, { id: string; name: string; initial: unknown; args: string; complete: boolean }>();
 			let inputTokens = 0, outputTokens = 0;
+			let hasInput = false;
 			let finished = false;
 			let reason: StopReason = 'end_turn';
 			for await (const data of providerEvents(res)) {
@@ -88,7 +93,13 @@ export class AnthropicProvider extends Disposable implements IAIProvider {
 				if (usage) {
 					inputTokens = usage.input_tokens ?? inputTokens;
 					outputTokens = usage.output_tokens ?? outputTokens;
-					callbacks.onUsage?.({ inputTokens, outputTokens });
+					if (!comparison) { callbacks.onUsage?.({ inputTokens, outputTokens }); }
+					else {
+						if (usage.input_tokens !== undefined) { hasInput = Number.isSafeInteger(usage.input_tokens); }
+						if (hasInput && event.type === 'message_delta' && Number.isSafeInteger(usage.output_tokens)) {
+							callbacks.onUsage?.({ inputTokens, outputTokens, charge: attemptCharge(usage) });
+						}
+					}
 				}
 				switch (event.type) {
 					case 'content_block_start':

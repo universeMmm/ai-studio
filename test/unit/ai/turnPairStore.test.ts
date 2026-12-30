@@ -141,6 +141,26 @@ suite('Explicit comparison worktrees from a live turn', function () {
 		}
 	});
 
+	test('uses identical authorized ranges only for a model pair and permits a skipped model without a write', async () => {
+		const [, current, full] = start.queries;
+		const [, selection, file] = start.matches;
+		assert.ok(!isTurnPairStart({ ...start, compareModels: true }));
+		const identical = { ...start, queries: [current, current, full], matches: [selection, selection, file] };
+		assert.equal(isTurnPairStart(identical), false);
+		start = { ...identical, compareModels: true };
+		assert.ok(isTurnPairStart(start));
+		const { roots, versions } = await create();
+		assert.ok((await run({ type: 'skip', side: 'A' })).ok);
+		assert.ok(!(await run({ type: 'skip', side: 'A' })).ok);
+		assert.ok((await run({ type: 'patch', side: 'B', text: version(21).slice(1), revision: versions.B.revision })).ok);
+		assert.equal(await read(roots.A), source);
+		assert.equal(await read(roots.B), version(21));
+		assert.ok((await run({ type: 'review' })).ok);
+		const closed = await run({ type: 'release' });
+		assert.ok(!closed.ok);
+		assert.deepEqual(closed.retained, [roots.B]);
+	});
+
 	test('stops when the source is replaced, deleted, no longer authorized, or excluded inputs appear', async () => {
 		const selection = join(root, path);
 		await writeFile(join(root, 'extra'), 'untracked');

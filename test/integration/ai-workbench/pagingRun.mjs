@@ -14,11 +14,12 @@ import { pagingComparison as example } from '../../../out/vs/platform/ai/common/
 import { launchDesktop } from '../ai-index/desktop.mjs';
 import { exerciseTurn, prepareTurn, turnReply } from './turnComparison.mjs';
 
-const turn = process.argv.includes('--turn');
+const models = process.argv.includes('--turn-models');
+const turn = models || process.argv.includes('--turn');
 const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'paging-')));
 const owner = await fs.lstat(temporary);
 const workspace = path.join(temporary, turn ? '项目 source' : 'untouched'), profile = path.join(temporary, 'profile'), runtime = path.join(temporary, 'tmp');
-const evidence = path.resolve('.build/ai-comparison', turn ? 'turn' : 'rerun');
+const evidence = path.resolve('.build/ai-comparison', models ? 'models' : turn ? 'turn' : 'rerun');
 const report = { platform: process.platform, arch: process.arch, model: 'loopback fixture', approvals: [], requests: [], checks: [], screenshots: [], errors: [] };
 const outside = 'Private text outside the paging example';
 // Deliberately different bytes from the offline exhibit, with the same two outcomes.
@@ -38,14 +39,14 @@ const server = http.createServer(async (req, res) => {
 		assert.equal(req.method, 'POST');
 		assert.ok(!req.headers.authorization && !req.headers['x-api-key']);
 		assert.ok(expected, 'Unexpected request without an approved preview');
-		const { side, preview } = expected;
+		const { side, preview, scenario } = expected;
 		expected = undefined;
 		const chunks = [];
 		for await (const chunk of req) { chunks.push(chunk); }
 		const raw = Buffer.concat(chunks).toString();
 		assert.ok(!raw.includes(outside));
 		const body = JSON.parse(raw);
-		assert.equal(body.model, 'gpt-5.2');
+		assert.equal(body.model, models && side === 'B' ? 'fixture-b' : 'gpt-5.2');
 		if (turn && side === 'initial') {
 			assert.ok(body.messages.at(-1).content.includes(example.question));
 			assert.ok(body.messages.at(-1).content.includes(selection(example.before, 'A')));
@@ -65,16 +66,40 @@ const server = http.createServer(async (req, res) => {
 		assert.equal(body.messages[1].content, preview);
 		const lines = preview.split('\n');
 		assert.equal(lines[0], example.question);
-		const { delivered, ...range } = example.evidence[side].inputs.selections[0];
+		const selected = models ? 'B' : side;
+		const { delivered, ...range } = example.evidence[selected].inputs.selections[0];
 		assert.ok(delivered);
-		assert.deepEqual(JSON.parse(lines.pop()), { range, text: selection(example.before, side) });
-		body.messages[1].content = lines.join('\n');
+		assert.deepEqual(JSON.parse(lines.pop()), { range, text: selection(example.before, selected) });
+		if (models) {
+			assert.equal(body.max_completion_tokens, side === 'A' ? 2048 : undefined);
+			assert.equal(body.max_tokens, side === 'B' ? 2048 : undefined);
+			assert.equal(body.temperature, side === 'B' ? 0 : undefined);
+			delete body.temperature;
+			assert.equal(body.stream, true);
+			delete body.max_tokens;
+			delete body.max_completion_tokens;
+			delete body.model;
+		} else { body.messages[1].content = lines.join('\n'); }
 		if (fixed) { assert.deepEqual(body, fixed); }
 		fixed = body;
 		report.requests.push(side);
+		if (scenario === 'cancel-A' && side === 'A') {
+			// Leave the stream open until the operator cancels just this request.
+			res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+			res.write(': waiting\n\n');
+			res.once('close', () => { report.cancelled = true; });
+			return;
+		}
+		if (scenario === 'fail-B' && side === 'B') {
+			res.writeHead(503, { 'Content-Type': 'application/json' }).end('{"error":{"message":"Unavailable"}}');
+			return;
+		}
 		res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-		res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: selection(proposal(side), side) }, finish_reason: null }] }) + '\n\n');
-		res.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+		res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: selection(proposal(side), selected) }, finish_reason: null }] }) + '\n\n');
+		const usage = side === 'A' ? { prompt_tokens: 117, completion_tokens: 31, cost: 0.004, currency: 'USD' } : { completion_tokens: 29 };
+		res.write('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n');
+		if (models) { res.write('data: ' + JSON.stringify({ choices: [], usage }) + '\n\n'); }
+		res.end('data: [DONE]\n\n');
 	} catch (error) {
 		failure ??= error;
 		if (!res.headersSent) { res.writeHead(400); }
@@ -99,7 +124,11 @@ async function launch() {
 		'extensions.autoUpdate': false, 'extensions.autoCheckUpdates': false, 'git.enabled': false,
 		'window.autoDetectColorScheme': false, 'workbench.colorTheme': 'Studio Light', 'workbench.reduceMotion': 'on',
 	}));
-	await fs.writeFile(path.join(profile, 'User/chatLanguageModels.json'), JSON.stringify([{ vendor: 'ai-studio', name: 'Fixture', settings: { Fixture: model } }]));
+	const catalog = [{ vendor: 'ai-studio', name: 'Fixture', settings: { Fixture: { ...model, contextWindowTokens: 64000 } } }];
+	if (models) {
+		catalog.push({ vendor: 'ai-studio', name: 'Alternate', settings: { Alternate: { ...model, modelId: 'fixture-b', contextWindowTokens: 32000 } } });
+	}
+	await fs.writeFile(path.join(profile, 'User/chatLanguageModels.json'), JSON.stringify(catalog));
 	const previous = process.env.TMPDIR;
 	try {
 		process.env.TMPDIR = runtime;
@@ -356,9 +385,9 @@ await fs.mkdir(evidence, { recursive: true });
 try {
 	await launch();
 	if (turn) {
-		await exerciseTurn({ page, workspace, report, proposal, selection, size, capture, expect: (side, preview, system) => {
+		await exerciseTurn({ page, workspace, report, proposal, selection, size, capture, models, expect: (side, preview, system, scenario) => {
 			assert.equal(expected, undefined);
-			expected = { side, preview };
+			expected = { side, preview, scenario };
 			expectedSystem = system;
 		} });
 	} else { await exercise(); }

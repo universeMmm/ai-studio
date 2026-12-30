@@ -12,6 +12,15 @@ export class ModelConnectionError extends Error {
 	constructor(message: string, readonly status?: number) { super(message); }
 }
 
+/** Only explicitly denominated, provider-reported amounts can be shown.
+ * Never infer a price from a model name or an incomplete token count. */
+export function attemptCharge(value: unknown) {
+	if (!value || typeof value !== 'object') { return; }
+	const { cost, currency } = value as Record<string, unknown>;
+	return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 && typeof currency === 'string' && /^[A-Z]{3}$/.test(currency)
+		? { amount: cost, currency } : undefined;
+}
+
 /** Append provider routes to pathname, never to the endpoint's query string.
  * Invalid URL errors can carry the full input, including credentials. */
 export function modelEndpoint(endpoint: string): URL {

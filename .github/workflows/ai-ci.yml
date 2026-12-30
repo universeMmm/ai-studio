@@ -623,6 +623,14 @@ jobs:
         if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
         timeout-minutes: 9
         run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:comparison:turn
+      - name: Compare models for one selection with isolated failure and cancellation
+        if: "!cancelled() && steps.electron.outcome == 'success' && (runner.os == 'macOS' || (runner.os == 'Windows' && steps.sandbox.outputs.ready == 'true'))"
+        timeout-minutes: 7
+        run: npm run test:ai:comparison:models
+      - name: Compare models with Linux sandboxed checks
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success' && steps.sandbox.outputs.ready == 'true'"
+        timeout-minutes: 7
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:comparison:models
       - name: Start a single-machine latency series
         if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
         run: echo "AI_LATENCY_SERIES=$(node -p 'crypto.randomUUID()')" >> "$GITHUB_ENV"
@@ -840,6 +848,8 @@ jobs:
             .build/ai-comparison/rerun/*.png
             .build/ai-comparison/turn/report.json
             .build/ai-comparison/turn/*.png
+            .build/ai-comparison/models/report.json
+            .build/ai-comparison/models/*.png
             .build/ai-workbench/report.json
             .build/ai-workbench/latency-summary.json
             .build/ai-workbench/request-detail.png

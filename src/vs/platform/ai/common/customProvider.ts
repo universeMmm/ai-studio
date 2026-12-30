@@ -11,7 +11,7 @@
 import { decodeToolArguments, ModelTurnError } from './toolRuntime.js';
 import { providerEvents } from './providerEvents.js';
 import { AIKeylessEndpoint, getModelRequestKey } from './aiSecurityConfiguration.js';
-import { describeUnexpectedModelStop, modelEndpoint, parseModelEvent, postModelRequest, UnsupportedStreamOptionsError } from './modelTransport.js';
+import { attemptCharge, describeUnexpectedModelStop, modelEndpoint, parseModelEvent, postModelRequest, UnsupportedStreamOptionsError } from './modelTransport.js';
 import { ModelRequestTrace } from './modelRequestTrace.js';
 import { localize } from '../../../nls.js';
 import { applyOpenAIReasoning, isDeepSeekReasoningModel } from './aiReasoning.js';
@@ -102,7 +102,13 @@ export class CustomProvider extends Disposable implements IAIProvider {
 				if (data.trim() === '[DONE]') { finished = true; break; }
 				const event = parseModelEvent(data);
 				if (comparison && !isComparisonChunk(event.choices, finished)) { throw new Error('Invalid comparison response.'); }
-				if (event.usage) { callbacks.onUsage?.({ inputTokens: event.usage.prompt_tokens ?? 0, outputTokens: event.usage.completion_tokens ?? 0 }); }
+				if (event.usage) {
+					const { prompt_tokens, completion_tokens } = event.usage;
+					if (!comparison) { callbacks.onUsage?.({ inputTokens: prompt_tokens ?? 0, outputTokens: completion_tokens ?? 0 }); }
+					else if (Number.isSafeInteger(prompt_tokens) && Number.isSafeInteger(completion_tokens)) {
+						callbacks.onUsage?.({ inputTokens: prompt_tokens, outputTokens: completion_tokens, charge: attemptCharge(event.usage) });
+					}
+				}
 				const choice = event.choices?.[0];
 				if (typeof choice?.delta?.reasoning_content === 'string') { callbacks.onReasoning?.(choice.delta.reasoning_content); }
 				if (choice?.delta?.content) { callbacks.onToken(choice.delta.content); }

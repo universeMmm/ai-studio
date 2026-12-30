@@ -161,7 +161,7 @@ export interface AIStreamCallbacks {
 	onToolResult(toolCallId: string, result: string, isError: boolean): void;
 	onError(error: Error): void;
 	onDone(stopReason: StopReason): void;
-	onUsage?(usage: { inputTokens: number; outputTokens: number }): void;
+	onUsage?(usage: { inputTokens: number; outputTokens: number; charge?: { amount: number; currency: string } }): void;
 }
 
 /**

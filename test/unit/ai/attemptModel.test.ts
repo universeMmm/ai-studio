@@ -11,6 +11,7 @@ import type { IAIKeychainService } from '../../../src/vs/platform/ai/browser/cre
 import { StudioLLMProviderService } from '../../../src/vs/platform/ai/browser/llmProviderService.js';
 import type { AIStreamCallbacks } from '../../../src/vs/platform/ai/common/aiTypes.js';
 import { isAttemptInputPair, type AttemptSide } from '../../../src/vs/platform/ai/common/attemptComparison.js';
+import { acceptAttemptRoute, attemptChoices, bindAttemptModels } from '../../../src/vs/platform/ai/common/attemptModels.js';
 import { maxAttemptTextLength, readAttemptSelection } from '../../../src/vs/platform/ai/common/attemptSelection.js';
 import type { AttemptRun } from '../../../src/vs/platform/ai/common/attemptSession.js';
 import { ModelRequestTrace } from '../../../src/vs/platform/ai/common/modelRequestTrace.js';
@@ -271,7 +272,7 @@ suite('Comparison through the configured model service and OpenAI serializer', (
 	teardown(() => { globalThis.fetch = saved; });
 
 	async function withModel(model: string, base: string, check: (models: AIModelService, changed: Emitter<void>, config: TestConfigurationService) => Promise<void>) {
-		const config = new TestConfigurationService({ 'ai.apiType': 'openai', 'ai.modelId': model, 'ai.apiBase': base, 'ai.reasoningEffort': 'high' });
+		const config = new TestConfigurationService({ 'ai.apiType': 'openai', 'ai.modelId': model, 'ai.modelName': 'First', 'ai.apiBase': base, 'ai.reasoningEffort': 'high' });
 		const changed = new Emitter<void>();
 		const extensions = new StudioLLMProviderService();
 		const models = new AIModelService(config, new NullLogService(), {
@@ -287,6 +288,85 @@ suite('Comparison through the configured model service and OpenAI serializer', (
 			config.onDidChangeConfigurationEmitter.dispose();
 		}
 	}
+
+	function paired(config: TestConfigurationService, signal = new AbortController().signal) {
+		const groups: { name: string; vendor: string; settings: Record<string, { modelId: string; apiType: string; endpoint: string; contextWindowTokens: number }> }[] = [
+			{ name: 'First', vendor: 'ai-studio', settings: { First: { modelId: 'ordinary', apiType: 'openai', endpoint, contextWindowTokens: 32000 } } },
+			{ name: 'Second', vendor: 'ai-studio', settings: { Second: { modelId: 'other', apiType: 'anthropic', endpoint: 'https://second.invalid/api', contextWindowTokens: 64000 } } },
+		];
+		const choices = attemptChoices(config, groups);
+		assert.ok(choices);
+		const pair = bindAttemptModels(config, () => groups, choices.primary, choices.alternatives[0], signal);
+		assert.ok(pair);
+		return { pair, groups, choices };
+	}
+
+	test('a model comparison locks the actual selection, consumes two separate routes and verifies both wire protocols', () => withModel('ordinary', endpoint, async (models, _, config) => {
+		const { pair } = paired(config);
+		const before = models.connection;
+		const { run } = await comparison(models);
+		const prepared = await prepareAttemptModel(models, { ...task, A: task.B }, pair);
+		const { A, B } = prepared.inputs;
+		assert.ok(isAttemptInputPair(A, B));
+		assert.notEqual(A.model, B.model);
+		assert.deepEqual(A.selections, B.selections);
+		for (const patch of [{ modelPair: undefined }, { model: A.model }, { selections: [] },
+			{ selections: run('A').inputs.selections }, { fixed: '0'.repeat(64) }, { permissions: '1'.repeat(64) }]) {
+			assert.ok(!isAttemptInputPair(A, { ...B, ...patch }));
+		}
+		const destinations: string[] = [];
+		globalThis.fetch = async (url, init) => {
+			destinations.push(new URL(String(url)).hostname);
+			bodies.push(JSON.parse(String(init?.body)));
+			if (bodies.length === 1) { return response(content, stop); }
+			return new Response([
+				{ type: 'message_start', message: { usage: { input_tokens: 31 } } },
+				{ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+				{ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '替代' } },
+				{ type: 'content_block_stop', index: 0 },
+				{ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5, cost: 0.002, currency: 'USD' } },
+				{ type: 'message_stop' },
+			].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
+		};
+		for (const side of ['A', 'B'] as const) {
+			const result = await prepared.propose({ ...run(side), inputs: prepared.inputs[side] }, new AbortController().signal);
+			assert.ok(result.includes(side === 'A' ? '新值' : '替代'));
+			assert.ok(!acceptAttemptRoute(pair[side].route, true) && !acceptAttemptRoute(pair[side].route, false));
+		}
+		assert.deepEqual(destinations, ['fixture.invalid', 'second.invalid']);
+		assert.equal(bodies[0].model, 'ordinary');
+		assert.equal(bodies[1].model, 'other');
+		assert.ok(bodies.every(body => !body.tools && !JSON.stringify(body).includes('outside-selection')));
+		assert.deepEqual(bodies[1].messages, (bodies[0].messages as unknown[]).slice(1));
+		const stats = prepared.measurements();
+		assert.ok(stats?.A.submitted && stats.B.submitted);
+		assert.equal(stats.A.usage, undefined);
+		assert.deepEqual(stats.B.usage, { inputTokens: 31, outputTokens: 5, charge: { amount: 0.002, currency: 'USD' } });
+		assert.equal(stats.B.contextWindowTokens, 64000);
+		assert.equal(models.currentModelId, 'ordinary');
+		assert.equal(models.connection, before);
+		assert.doesNotMatch(JSON.stringify(stats), /https:|fixture|outside-selection|替代/);
+	}));
+
+	test('a deployment, context window, grant or default change invalidates the affected comparison before dispatch', () => withModel('ordinary', endpoint, async (models, _, config) => {
+		for (const field of ['endpoint', 'contextWindowTokens', 'removed', 'revoked', 'default']) {
+			const controller = new AbortController();
+			const { pair, groups } = paired(config, controller.signal);
+			await assert.rejects(prepareAttemptModel(models, task, pair));
+			const prepared = await prepareAttemptModel(models, { ...task, A: task.B }, pair);
+			const { run } = await comparison(models);
+			assert.ok(pair.current());
+			const row = groups[1].settings.Second!;
+			if (field === 'endpoint') { row.endpoint += '/changed'; }
+			else if (field === 'contextWindowTokens') { row.contextWindowTokens = 128000; }
+			else if (field === 'removed') { groups.pop(); }
+			else if (field === 'revoked') { controller.abort(); }
+			else { await config.setUserConfiguration('ai.modelId', 'different'); }
+			assert.ok(!pair.current());
+			await assert.rejects(prepared.propose({ ...run('B'), inputs: prepared.inputs.B }, new AbortController().signal));
+		}
+		assert.deepEqual(bodies, []);
+	}));
 
 	test('the two serialized bodies differ only by the previewed selection, including reasoning models and endpoint aliases', async () => {
 		for (const [model, base, limits] of [

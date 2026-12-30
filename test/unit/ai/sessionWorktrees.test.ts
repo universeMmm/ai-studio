@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { URI } from '../../../src/vs/base/common/uri.js';
@@ -105,10 +105,13 @@ suite('User-selected session worktrees in private Git repositories', () => {
 		await writeFile(join(source, added), 'addition in index');
 		await unlink(join(source, 'staged-delete.ts'));
 		git(source, 'add', '--', parser, added, 'staged-delete.ts');
+		// update-index can refresh the staged content too. Set the Windows
+		// index mode while the intended staged text is still on disk.
+		if (windows) { git(source, 'update-index', '--chmod=+x', added); }
 		await writeFile(join(source, parser), saved);
 		await writeFile(join(source, added), bytes);
-		if (windows) { git(source, 'update-index', '--chmod=+x', added); }
-		else { await chmod(join(source, added), 0o755); }
+		if (!windows) { await chmod(join(source, added), 0o755); }
+		assert.equal(git(source, 'show', ':' + added), 'addition in index');
 		await unlink(join(source, 'missing.ts'));
 		await writeFile(join(source, 'new.ts'), 'ordinary untracked');
 		await mkdir(join(source, 'build'));
@@ -261,7 +264,18 @@ suite('User-selected session worktrees in private Git repositories', () => {
 		assert.equal(after.repository, before.repository);
 		assert.notEqual(after.index, before.index);
 		assert.notEqual(after.fingerprint, before.fingerprint);
-		await writeFile(join(tree.path, '.git'), 'gitdir: ' + join(source, '.git') + '\n');
+		// Git for Windows hides this file. Open only the existing pointer
+		// without O_CREAT, preserving its native attributes and identity.
+		const pointer = join(tree.path, '.git');
+		const original = await stat(pointer, { bigint: true });
+		const handle = await open(pointer, 'r+');
+		const forged = 'gitdir: ' + join(source, '.git') + '\n';
+		try {
+			await handle.truncate(0);
+			await handle.writeFile(forged);
+		} finally { await handle.close(); }
+		assert.equal((await stat(pointer, { bigint: true })).ino, original.ino);
+		assert.equal(await readFile(pointer, 'utf8'), forged);
 		assert.deepEqual(await measure(), { ok: false, reason: 'unsafe' });
 		assert.equal((await run({ kind: 'open', id: tree.id })).ok, false);
 	});

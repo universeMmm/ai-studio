@@ -98,9 +98,9 @@ class StudioTurnComparison implements IStudioTurnComparison {
 		const parent = dom.append(host, dom.$('.compare-page'));
 		lifetime.add(toDisposable(() => host.remove()));
 		lifetime.add(this.instantiation.createInstance(StudioPagingRunDialog, parent, {
-			trigger, leave: source.leave,
-			run: async (id, signal, approve, progress, retained) => {
-				const result = await this.instantiation.invokeFunction(startTurnRun, source, id, signal, approve, progress, retained);
+			trigger, leave: source.leave, modelsOnly: source.start.compareModels === true,
+			run: async (id, signal, approve, progress, retained, pair) => {
+				const result = await this.instantiation.invokeFunction(startTurnRun, source, id, signal, approve, progress, retained, pair);
 				if (signal.aborted || lifetime.isDisposed || !source.current()) { result.live?.dispose(); return; }
 				const input = new ComparisonInput(result);
 				// A background editor has no mounted view. Close every reference to

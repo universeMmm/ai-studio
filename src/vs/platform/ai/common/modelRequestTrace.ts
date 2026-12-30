@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { equals } from '../../../base/common/objects.js';
-import { applyOpenAIReasoning } from './aiReasoning.js';
+import { applyAnthropicEffort, applyOpenAIReasoning } from './aiReasoning.js';
 import type { AIMessageRole, AIRequestOptions, AIRequestTraceEvent, AIRequestTraceMessage, AITool } from './aiTypes.js';
 import type { ModelPlan } from './modelPlan.js';
 import type { MemberConnectionCheck } from './teamModelInput.js';
@@ -244,13 +244,19 @@ export function observeSubmittedInstruction(notify: Notify, expected: string, ..
 
 /** Compare the actual serialized generation options after provider-specific
  * normalization. Never return the payload or add prompt text to trace events. */
-export function createTextPairObserver(model: string, system: string, { maxTokens, temperature }: Pick<AIRequestOptions, 'maxTokens' | 'temperature'>) {
+export function createTextPairObserver(model: string, system: string, { maxTokens, temperature }: Pick<AIRequestOptions, 'maxTokens' | 'temperature'>,
+	protocol: 'openai' | 'anthropic' = 'openai') {
 	let first: Record<string, unknown> | undefined;
 	return (notify: Notify, instruction: string, match: () => void, current: () => boolean): void => {
 		const approved: PairCheck = (wire, attempt, provider, deepSeek) => {
 			const { messages, ...parameters } = wire;
-			if (attempt !== 1 || provider !== 'openai'
-				|| !equals(messages, [{ role: 'system', content: system }, { role: 'user', content: instruction }])) { return false; }
+			if (attempt !== 1 || provider !== protocol) { return false; }
+			if (protocol === 'anthropic') {
+				const expected = { model, stream: true, max_tokens: maxTokens, temperature, system: [{ type: 'text', text: system }], thinking: { type: 'disabled' } };
+				applyAnthropicEffort(expected, model, '', 'default');
+				return equals(messages, [{ role: 'user', content: instruction }]) && equals(expected, parameters) && current();
+			}
+			if (!equals(messages, [{ role: 'system', content: system }, { role: 'user', content: instruction }])) { return false; }
 			// Two identical deviations would pass a pair-only comparison. Rebuild
 			// the approved limits independently, including endpoint-based aliases.
 			const expected: Record<string, unknown> = { model, stream: true, stream_options: { include_usage: true }, max_tokens: maxTokens, temperature };

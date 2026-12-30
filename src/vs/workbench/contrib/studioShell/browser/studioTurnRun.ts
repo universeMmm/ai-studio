@@ -16,6 +16,7 @@ import { loadProjectConfiguration } from '../../../../platform/ai/browser/projec
 import { IStudioFileEdits } from '../../../../platform/ai/browser/studioFileEdits.js';
 import { TurnAdoption } from '../../../../platform/ai/browser/turnAdoption.js';
 import type { AttemptCheck, AttemptSide } from '../../../../platform/ai/common/attemptComparison.js';
+import type { AttemptModelPair } from '../../../../platform/ai/common/attemptModels.js';
 import type { AttemptPlan, AttemptRun } from '../../../../platform/ai/common/attemptSession.js';
 import { getAIStudioIpcRenderer, type AIStudioIpcRenderer } from '../../../../platform/ai/common/desktopIpc.js';
 import { capturePagingRunPermissions } from '../../../../platform/ai/common/pagingRunPermissions.js';
@@ -35,7 +36,7 @@ import type { TurnRunSource } from '../../aiChat/browser/studioTurnComparison.js
 import { IChatService } from '../../chat/common/chatService/chatService.js';
 import { StudioAttemptComparison } from './studioAttemptComparison.js';
 import type { ComparisonDocument } from './studioComparisonView.js';
-import type { ApprovePagingStep } from './studioPagingRunDialog.js';
+import type { ApprovePagingStep, PagingProgress } from './studioPagingRunDialog.js';
 
 const changed = '选区、项目、模型或权限已变化，请重新核对起点。';
 const unavailable = '无法建立独立工作树。请检查项目、Git 和目录权限。';
@@ -59,8 +60,8 @@ async function request(ipc: AIStudioIpcRenderer, workspace: string, id: string, 
 /** A reviewed request is the only entry point. The source is never
  * reconstructed from a receipt or materialized in a chat transcript. */
 export async function startTurnRun(accessor: ServicesAccessor, source: TurnRunSource, id: string, signal: AbortSignal,
-	approve: ApprovePagingStep, progress: (status: string) => void,
-	onRetained: (reveal: () => Promise<void>) => void): Promise<ComparisonDocument> {
+	approve: ApprovePagingStep, progress: PagingProgress,
+	onRetained: (reveal: () => Promise<void>) => void, pair?: AttemptModelPair): Promise<ComparisonDocument> {
 	const ipc = getAIStudioIpcRenderer();
 	const models = accessor.get(IAIModelService);
 	const agent = accessor.get(IAIAgentService);
@@ -145,17 +146,21 @@ export async function startTurnRun(accessor: ServicesAccessor, source: TurnRunSo
 		const permissions = await attemptDigest({ path, command: turnCheckCommand, policy: 'readOnly', tools: [],
 			isolated: true, rules: grant.rules, project: project?.configDigest });
 		const command = await attemptDigest(turnCheckCommand);
+		const { queries, matches } = source.start;
+		const create = pair ? { ...source.start, compareModels: true as const,
+			queries: [queries[1], queries[1], queries[2]], matches: [matches[1], matches[1], matches[2]] } : source.start;
+		if (create.compareModels && !pair) { throw new TurnError(changed); }
 		const range = (index: number) => {
-			const [startLine, startColumn, endLine, endColumn] = source.start.queries[index].range!;
+			const [startLine, startColumn, endLine, endColumn] = create.queries[index].range!;
 			return { path, startLine, startColumn, endLine, endColumn };
 		};
-		const model = await prepareAttemptModel(models, { question: source.question, path, before, permissions, A: range(0), B: range(1) });
+		const model = await prepareAttemptModel(models, { question: source.question, path, before, permissions, A: range(0), B: range(1) }, pair);
 		const checkActive = () => {
 			task.throwIfAborted();
 			if (!allowed() || !model.current()) { throw new TurnError(changed); }
 		};
 		checkActive();
-		const created = await invoke(source.start, task);
+		const created = await invoke(create, task);
 		if (!created.ok) {
 			if (grant.current()) {
 				for (const path of created.retained ?? []) { onRetained(() => commands.executeCommand<void>('revealFileInOS', URI.file(path))); }
@@ -206,9 +211,21 @@ export async function startTurnRun(accessor: ServicesAccessor, source: TurnRunSo
 			};
 		};
 		// The authorization and model dispatch are separated by an await.
-		const propose = (run: AttemptRun, active: AbortSignal) => {
+		const skipped = new Map<string, 'cancelled' | 'incomplete'>();
+		const propose = async (run: AttemptRun, active: AbortSignal) => {
 			checkActive();
-			return model.propose(run, active);
+			if (!pair) { return model.propose(run, active); }
+			const stop = new AbortController();
+			progress('正在请求方案 ' + run.side + '…', () => stop.abort());
+			try {
+				return await model.propose(run, AbortSignal.any([active, stop.signal]));
+			} catch {
+				// A whole-run stop or expired grant must never dispatch the next side.
+				active.throwIfAborted();
+				checkActive();
+				skipped.set(run.runId, stop.signal.aborted ? 'cancelled' : 'incomplete');
+				return before;
+			} finally { progress('正在核对模型结果…'); }
 		};
 		session = new StudioAttemptComparison(agent, plan, { ...model, propose }, {
 			dispose: () => { void close().finally(() => lifetime.dispose()); },
@@ -234,6 +251,18 @@ export async function startTurnRun(accessor: ServicesAccessor, source: TurnRunSo
 			checkReplacement: async (run, text, active) => {
 				const { side, runId } = run;
 				const initial = original.get(runId);
+				const interrupted = skipped.get(runId);
+				if (pair && interrupted && initial) {
+					checkActive();
+					const result = await invoke({ type: 'skip', side }, active);
+					if (!result.ok) { throw new TurnError(changed); }
+					const revision = result.versions[side].revision;
+					return { runId, evidence: {
+						status: interrupted, source: plan.source, start: run.start, inputs: run.inputs, target: 'current',
+						files: [], patchRevision: revision, currentRevision: revision, original: initial,
+						verification: { status: 'notRun', reason: interrupted === 'cancelled' ? 'cancelled' : 'other' },
+					} };
+				}
 				problem = '方案 ' + side + ' 的替换内容无效，请重新尝试。';
 				if (!initial || text.includes('\0') || new TextEncoder().encode(text).byteLength > 65536 || /^\s*```/m.test(text)) {
 					throw new TurnError(problem);
@@ -254,7 +283,7 @@ export async function startTurnRun(accessor: ServicesAccessor, source: TurnRunSo
 				return { runId, evidence: {
 					status: 'completed', source: plan.source, start: run.start, inputs: run.inputs,
 					target: 'current', files: text === before ? [] : [{
-						path: path, before: model.original, after: await attemptDigest(['100644', text]), testDefinition: false,
+						path, before: model.original, after: await attemptDigest(['100644', text]), testDefinition: false,
 					}], patchRevision, currentRevision: patchRevision, original: initial, verification,
 				} };
 			},
@@ -282,18 +311,21 @@ export async function startTurnRun(accessor: ServicesAccessor, source: TurnRunSo
 				checkActive();
 				const status = await session.run(side);
 				checkActive();
-				if (status !== 'completed') { throw new TurnError(status === 'busy' ? occupied : problem || changed); }
+				if (status !== 'completed' && !(pair && (status === 'cancelled' || status === 'incomplete'))) {
+					throw new TurnError(status === 'busy' ? occupied : problem || changed);
+				}
 			}
 			checkActive();
 			const result = await session.document({
-				title: '选区方案对比', caption: '原选区 A · 当前选区 B · ' + models.currentModelId,
+				title: pair ? '模型方案对比' : '选区方案对比',
+				caption: pair ? '相同选区 · 两个模型' : '原选区 A · 当前选区 B · ' + models.currentModelId,
 				description: '两次请求各用一份独立工作树。采纳只更新原项目中的目标文件，有改动的工作树会保留。',
 				question: source.question, command: turnCheckCommand, cases, output,
 				snapshots: [{ path, before, after }],
 			});
 			checkActive();
 			transferred = true;
-			return { ...result,
+			return { ...result, measurements: model.measurements(),
 				revealSide: async side => {
 					if (!allowed()) { throw new TurnError(changed); }
 					await commands.executeCommand('revealFileInOS', root(side));

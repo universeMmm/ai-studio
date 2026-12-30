@@ -66,6 +66,7 @@
     "test:ai:comparison:live": "node test/integration/ai-workbench/liveComparison.mjs",
     "test:ai:comparison:rerun": "node test/integration/ai-workbench/pagingRun.mjs",
     "test:ai:comparison:turn": "node test/integration/ai-workbench/pagingRun.mjs --turn",
+    "test:ai:comparison:models": "node test/integration/ai-workbench/pagingRun.mjs --turn-models",
     "test:ai:edit-review": "node test/integration/ai-workbench/edit-review.mjs",
     "test:ai:external-file": "node test/integration/ai-workbench/externalFile.mjs",
     "test:ai:package": "node test/integration/ai-package/run.mjs",

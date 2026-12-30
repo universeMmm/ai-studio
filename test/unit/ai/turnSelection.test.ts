@@ -154,8 +154,10 @@ suite('Reviewing a submitted selection against the active editor', () => {
 		assert.equal(await pending, undefined);
 		const same = active(store, file, initial);
 		const unchanged = watchTurnSelection(same.editors, root, source, same.lifetime, () => {})!;
-		assert.ok(!unchanged.eligible);
+		assert.ok(unchanged.eligible);
 		assert.equal(await unchanged.read(verified, allowed), undefined);
+		const sameMatches = [verified[0], verified[0], verified[2]];
+		assert.deepEqual(await unchanged.read(sameMatches, allowed), { uri: file, path: name, before });
 	});
 
 	test('pins the submitted question and ordered explicit and automatic queries, including changes outside the Git fingerprint', async () => {

@@ -123,7 +123,7 @@ export function watchTurnSelection(editors: Pick<IEditorService, 'activeTextEdit
 			: b.start < a.end && a.start < b.end ? 'overlap' : 'separate';
 		return { original: { range: source.range, bytes: source.bytes }, current: { range, bytes }, relation };
 	};
-	const eligible = isTurnPairSource(path) && !equals(range, source.range);
+	const eligible = isTurnPairSource(path);
 	const read = async (matches: readonly GitInputMatch[], allowed: () => boolean) => {
 		if (!eligible || !await compare(matches, allowed) || !current() || !allowed()) { return; }
 		const before = model.getValue();

@@ -850,7 +850,8 @@ export async function showStartReview(accessor: ServicesAccessor, model: IChatMo
 				else if (difference && editor?.current()) {
 					showSelectionDifference(target, difference);
 					const record = readRecord();
-					const start = { type: 'create', baseline: expected, queries: editor.queries, matches };
+					const same = equals(editor.queries[0].range, editor.queries[1].range);
+					const start = { type: 'create', baseline: expected, queries: editor.queries, matches, ...(same && { compareModels: true }) };
 					const check = verifyQuestion;
 					if (!root || !record || !editor.eligible || !canCompareTurn(record) || !isTurnPairStart(start) || check?.() !== 'same') { return; }
 					const frozen = structuredClone(record);
@@ -858,7 +859,7 @@ export async function showStartReview(accessor: ServicesAccessor, model: IChatMo
 						&& model.getRequests()[point.turn - 1] === request && check() === 'same' && equals(readRecord(), frozen)
 						&& equals(source, originalSelection(record, request.variableData.variables));
 					const trigger = dom.append(target, $<HTMLButtonElement>('button.studio-turn-run', { type: 'button', 'aria-haspopup': 'dialog' },
-						renderIcon(Codicon.gitCompare), localize('studio.turn.run', '用两个选区分别尝试…')));
+						renderIcon(Codicon.gitCompare), same ? localize('studio.turn.models', '用两个模型分别尝试…') : localize('studio.turn.run', '对比选区或模型…')));
 					selectionLifetime.add(instantiation.invokeFunction(a => a.get(IStudioTurnComparison).offer(trigger, {
 						model, root, start, question: getPromptText(request.message).message, current,
 						read: async () => {

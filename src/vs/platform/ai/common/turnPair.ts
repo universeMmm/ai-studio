@@ -15,6 +15,8 @@ import { isWindowsFileRelative } from './windowsFilePath.js';
  * check commands, copy destinations or a proposed edit to the source. */
 export interface TurnPairStart {
 	readonly type: 'create';
+	/** Both copies use the very same selection when the model is the variable. */
+	readonly compareModels?: true;
 	readonly baseline: VerifiedStart;
 	/** Original and current selections, followed by the complete file. */
 	readonly queries: readonly GitInputQuery[];
@@ -22,6 +24,7 @@ export interface TurnPairStart {
 }
 
 export type TurnPairOperation = TurnPairStart | { readonly type: 'inspect' | 'review' | 'release' | 'revoke' }
+	| { readonly type: 'skip'; readonly side: AttemptSide }
 	| { readonly type: 'patch'; readonly side: AttemptSide; readonly text: string; readonly revision: string };
 
 export type TurnPairLocation = 'source' | AttemptSide;
@@ -35,10 +38,12 @@ export type TurnPairResponse =
 
 export function isTurnPairStart(value: unknown): value is TurnPairStart {
 	const start = value as TurnPairStart;
-	if (!start || start.type !== 'create' || Reflect.ownKeys(start).length !== 4 || !isVerifiableStart(start.baseline)
+	if (!start || start.type !== 'create' || Reflect.ownKeys(start).length !== (start.compareModels === true ? 5 : 4)
+		|| (Object.hasOwn(start, 'compareModels') && start.compareModels !== true) || !isVerifiableStart(start.baseline)
 		|| !isGitInputQueryList(start.queries) || start.queries.length !== 3 || !isGitInputMatches(start.matches, start.queries)) { return false; }
 	const [original, current, full] = start.queries;
-	return !!original.range && !!current.range && !equals(original.range, current.range)
+	return !!original.range && !!current.range && (start.compareModels === true) === equals(original.range, current.range)
+		&& (!start.compareModels || equals(start.matches[0], start.matches[1]))
 		&& Object.keys(full).length === 1 && start.queries.every(query => query.file === full.file && query.prefixBytes === undefined)
 		&& start.matches.every((match, index) => !!match && (index === 2 || !match.prefix));
 }

@@ -272,6 +272,11 @@ export class TurnPairStore {
 			if (review) { check(state.versions && !state.next); }
 			const current = await this.inspect(state, scope, active, review);
 			check(activeOwner(state, scope) && !active.aborted && await stillOpen());
+			if (request.type === 'skip') {
+				check(state.start.compareModels && state.next && request.side === state.next);
+				state.next = request.side === 'A' ? 'B' : undefined;
+				return this.response(state, current);
+			}
 			if (request.type === 'patch') { return await this.patch(state, scope, request, current, active, stillOpen); }
 			check(request.type === 'create' || request.type === 'inspect' || review);
 			return this.response(state, current, review);

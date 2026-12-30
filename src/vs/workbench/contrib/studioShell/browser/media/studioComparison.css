@@ -151,6 +151,25 @@
 .studio-comparison .compare-checks .compare-result { min-width: 78px; padding-inline: 4px; color: var(--secondary); white-space: nowrap; }
 .studio-comparison .compare-checks [data-state="已修复"] { color: var(--good); }
 .studio-comparison .compare-checks [data-state$="失败"] { color: var(--bad); }
+.studio-comparison .compare-models {
+	width: 100%;
+	margin: 16px 0;
+	border-collapse: collapse;
+	table-layout: fixed;
+	text-align: start;
+	overflow-wrap: anywhere;
+	font-size: 12px;
+}
+.studio-comparison .compare-models :is(th, td) {
+	padding: 7px 6px;
+	border-bottom: 1px solid var(--edge);
+	text-align: start;
+	font-weight: 400;
+	vertical-align: top;
+	font-variant-numeric: tabular-nums;
+}
+.studio-comparison .compare-models th:first-child { width: 25%; padding-left: 0; color: var(--secondary); }
+.studio-comparison .compare-models thead th { font-weight: 600; }
 .studio-comparison .compare-output code { display: block; margin: 6px 0 12px; color: var(--secondary); overflow-wrap: anywhere; }
 .studio-comparison .compare-output details { padding-block: 3px; border-block-end: 1px solid var(--edge); }
 .studio-comparison .compare-output summary { width: 100%; justify-content: space-between; min-height: 36px; padding-inline: 2px 8px; }

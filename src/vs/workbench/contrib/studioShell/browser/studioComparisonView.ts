@@ -14,6 +14,7 @@ import { DiffEditorWidget } from '../../../../editor/browser/widget/diffEditor/d
 import { Selection } from '../../../../editor/common/core/selection.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { compareAttempts, type AttemptBlockReason, type AttemptComparison, type AttemptEvidence, type AttemptRange, type AttemptSide } from '../../../../platform/ai/common/attemptComparison.js';
+import type { AttemptModelResult } from '../../../../platform/ai/common/attemptModels.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { StudioPagingCase } from './studioPagingCase.js';
 import { startPagingRun } from './studioPagingRun.js';
@@ -60,6 +61,7 @@ export interface ComparisonDocument {
 	readonly reveal?: () => Promise<void>;
 	readonly revealSide?: (side: AttemptSide) => Promise<void>;
 	readonly hasDraft?: () => boolean;
+	readonly measurements?: Pair<AttemptModelResult>;
 	readonly caseFile?: 'paging';
 	readonly title: string;
 	readonly caption: string;
@@ -457,15 +459,49 @@ export class StudioComparisonView extends Disposable {
 		this.filesPanel(dom.append(this.content, $('aside.compare-files', { 'aria-label': '方案文件' })));
 	}
 
+	private modelResults(main: HTMLElement, expanded: boolean): void {
+		const pair = this.document.measurements;
+		if (!pair) { return; }
+		const table = dom.append(main, $('table.compare-models', { 'aria-label': '模型请求与用量' }));
+		const heading = dom.append(dom.append(table, $('thead')), $('tr'));
+		for (const text of ['请求', '方案 A', '方案 B']) { dom.append(heading, $('th', { scope: 'col' }, text)); }
+		const body = dom.append(table, $('tbody'));
+		const row = (label: string, value: (result: AttemptModelResult) => string) => {
+			const tr = dom.append(body, $('tr', undefined, $('th', { scope: 'row' }, label)));
+			for (const side of sides) { dom.append(tr, $('td', undefined, $('bdi', undefined, value(pair[side])))); }
+		};
+		row('模型', result => result.modelId);
+		row('回复', result => ({ completed: '已收到', failed: '失败', cancelled: '已取消' })[result.state]);
+		row('请求用时', result => result.elapsedMs + ' ms');
+		row('输入 / 输出', result => result.usage ? result.usage.inputTokens + ' / ' + result.usage.outputTokens + ' Token' : '未知');
+		row('报告费用', result => result.usage?.charge ? result.usage.charge.currency + ' ' + result.usage.charge.amount : '未知');
+		if (expanded) {
+			row('连接', result => result.name);
+			row('协议', result => result.apiType === 'anthropic' ? 'Anthropic' : 'OpenAI');
+			row('上下文窗口', result => result.contextWindowTokens ? result.contextWindowTokens + ' Token' : '未知');
+			row('工具', () => '未启用');
+			row('选区', result => result.submitted ? result.selectedBytes + ' 字节' : '发送未确认');
+		}
+	}
+
 	private inputPanel(main: HTMLElement): void {
-		dom.append(main, $('h2', undefined, '选区变化'));
+		const pair = this.document.measurements;
+		dom.append(main, $('h2', undefined, pair ? '固定选区与模型差异' : '选区变化'));
+		if (pair) {
+			this.modelResults(main, true);
+			const { A, B } = pair;
+			dom.append(main, $('p', undefined, A.submitted && B.submitted
+				? '两次提交均核对了相同的系统提示、原提问、替换要求、相对路径和选区。输出上限为 2,048 Token。'
+				: '有请求未能确认发送。下方仅展示准备提交的选区。'));
+		}
 		const same = !this.comparison.blocks.some(block => ['differentInputs', 'differentModel', 'differentParameters', 'differentPermissions', 'unverifiedInputs', 'selectionCount'].includes(block.reason));
-		if (same) { dom.append(main, $('p', undefined, '只替换了一处选区。模型、参数、权限及其余输入相同。')); }
+		if (same && !pair) { dom.append(main, $('p', undefined, '只替换了一处选区。模型、参数、权限及其余输入相同。')); }
 		for (const input of this.comparison.inputs) {
 			for (const side of sides) {
+				if (pair && side === 'B') { continue; }
 				const range = input[side];
 				const block = dom.append(main, $('section.compare-selection'));
-				const meta = dom.append(block, $('h3', undefined, '方案 ' + side));
+				const meta = dom.append(block, $('h3', undefined, pair ? '共同选区' : '方案 ' + side));
 				if (!range) { dom.append(block, $('p', undefined, '未记录选区。')); continue; }
 				const file = this.current.snapshots.find(entry => entry.path === range.path);
 				const value = file && selection(file.before, range);
@@ -488,6 +524,7 @@ export class StudioComparisonView extends Disposable {
 		const header = dom.append(dom.append(table, $('thead')), $('tr'));
 		for (const name of ['失败用例', '方案 A', '方案 B']) { dom.append(header, $('th', { scope: 'col' }, name)); }
 		const body = dom.append(table, $('tbody'));
+		this.modelResults(main, false);
 		const output = dom.append(main, $('.compare-output'));
 		const logs = new Map<AttemptSide, HTMLDetailsElement>();
 		for (const id of items) {

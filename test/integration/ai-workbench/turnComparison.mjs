@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pagingComparison as example } from '../../../out/vs/platform/ai/common/pagingComparison.js';
 import { git, worktreePaths } from './worktreeGit.mjs';
 
@@ -136,13 +137,66 @@ async function reselect(page, file) {
 	}, [file, range('B')]);
 }
 
+async function modelResults(page, view, scenario, capture, selection, size) {
+	const table = view.locator('table.compare-models');
+	await table.waitFor({ timeout: 60000 });
+	const rows = async () => Object.fromEntries(await table.locator('tbody tr').evaluateAll(lines => lines.map(line => [
+		line.cells[0].textContent, [...line.cells].slice(1).map(cell => cell.textContent),
+	])));
+	const values = await rows();
+	assert.deepEqual(values['模型'], ['gpt-5.2', 'fixture-b']);
+	assert.deepEqual(values['回复'], [scenario === 'cancel-A' ? '已取消' : '已收到', scenario === 'fail-B' ? '失败' : '已收到']);
+	for (const duration of values['请求用时']) { assert.match(duration, /^\d+ ms$/); }
+	assert.deepEqual(values['输入 / 输出'], [scenario === 'cancel-A' ? '未知' : '117 / 31 Token', '未知']);
+	assert.deepEqual(values['报告费用'], [scenario === 'cancel-A' ? '未知' : 'USD 0.004', '未知']);
+	const config = await page.evaluate(async () => {
+		const base = location.href.split('/out/')[0] + '/out/vs/';
+		const [{ WorkbenchContributionsRegistry }, { IConfigurationService }] = await Promise.all(
+			['workbench/common/contributions', 'platform/configuration/common/configuration'].map(name => import(base + name + '.js')));
+		const settings = WorkbenchContributionsRegistry.INSTANCE.instantiationService.invokeFunction(a => a.get(IConfigurationService));
+		return ['ai.modelName', 'ai.modelId', 'ai.apiType'].map(key => settings.inspect(key).userLocalValue);
+	});
+	assert.deepEqual(config, ['Fixture', 'gpt-5.2', 'openai']);
+	if (scenario !== 'normal') {
+		assert.equal(await view.locator('.compare-adopt, .compare-preview, .compare-verdict, .compare-undo').count(), 0);
+		assert.ok(await view.locator('.compare-warning').isVisible());
+		assert.equal(await view.locator('.compare-result').filter({ hasText: '未运行' }).count(), 2);
+		await capture(scenario);
+	} else {
+		await capture('verified-models');
+		await view.getByRole('tab', { name: '输入差异' }).click();
+		const inputs = await rows();
+		assert.deepEqual(inputs['协议'], ['OpenAI', 'OpenAI']);
+		assert.deepEqual(inputs['上下文窗口'], ['64000 Token', '32000 Token']);
+		assert.deepEqual(inputs['工具'], ['未启用', '未启用']);
+		const same = selection(example.before, 'B');
+		assert.deepEqual(inputs['选区'], Array(2).fill(Buffer.byteLength(same) + ' 字节'));
+		assert.deepEqual(await view.locator('.compare-selection pre').allTextContents(), [same]);
+		await capture('same-input');
+		await size(600, 440, 'dark');
+		assert.ok(await view.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+		await capture('same-input-dark');
+		await view.getByRole('tab', { name: '复验结果' }).click();
+		await size(1250, 800, 'light');
+	}
+}
+
+async function waitForResult(test, what) {
+	for (let i = 0; i < 150; i++) {
+		if (test()) { return; }
+		await delay(100);
+	}
+	assert.fail('Timed out waiting for ' + what);
+}
+
 /** The original request is sent by the chat widget. All further actions
  * enter through the historical review and the product's approval dialogs. */
-export async function exerciseTurn({ page, workspace, report, proposal, selection, size, capture, expect }) {
+export async function exerciseTurn({ page, workspace, report, proposal, selection, size, capture, expect, models }) {
 	const file = path.join(workspace, example.file);
 	const source = () => fs.readFile(file, 'utf8');
 	const before = await fs.readFile(path.join(workspace, '.git/index'));
 	const retained = [];
+	const issued = ['initial'];
 	const roots = () => worktreePaths(workspace).slice(1);
 	const fresh = () => roots().filter(root => !retained.includes(root));
 	await size(1250, 800, 'light');
@@ -159,8 +213,20 @@ export async function exerciseTurn({ page, workspace, report, proposal, selectio
 		assert.ok(await begin.isDisabled());
 		await dialog.locator('.paging-directory').check();
 		assert.ok(await begin.isEnabled());
+		if (models) {
+			const mode = dialog.locator('select.paging-mode');
+			assert.equal(await mode.locator('option').count(), 2);
+			assert.equal(await mode.evaluate(node => node.selectedIndex), 0);
+			await mode.selectOption({ index: 1 });
+			assert.ok(await begin.isDisabled());
+			assert.ok(!await dialog.locator('.paging-model').isChecked());
+			assert.ok(!await dialog.locator('.paging-directory').isChecked());
+			await dialog.locator('.paging-model').check();
+			await dialog.locator('.paging-directory').check();
+			assert.ok(await begin.isEnabled());
+		}
 		assert.deepEqual(fresh(), []);
-		assert.deepEqual(report.requests, ['initial', ...retained.map((_, i) => i % 2 === 0 ? 'A' : 'B')]);
+		assert.deepEqual(report.requests, issued);
 	};
 	await open();
 	await capture('consent');
@@ -176,7 +242,7 @@ export async function exerciseTurn({ page, workspace, report, proposal, selectio
 		assert.ok(await preview.isVisible(), (await stopped.allTextContents()).join(' '));
 		assert.ok(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
 		assert.match(await dialog.locator('.paging-command code').innerText(), /node --test --test-reporter=tap/);
-		assert.equal(await preview.textContent(), kind === 'send' ? selection(example.before, side) : proposal(side));
+		assert.equal(await preview.textContent(), kind === 'send' ? selection(example.before, models ? 'B' : side) : proposal(side));
 		assert.equal(await source(), example.before);
 		assert.equal(fresh().length, 2);
 		assert.equal(await dialog.locator('.paging-messages').isVisible(), kind === 'send');
@@ -188,8 +254,9 @@ export async function exerciseTurn({ page, workspace, report, proposal, selectio
 	await page.locator('.studio-turn-run:focus').waitFor();
 	await open();
 	report.checks.push('Cancelling before the first model request removes both clean detached worktrees.');
-	for (const scenario of ['normal', 'draft', 'tests', 'revoked', 'replaced']) {
-		console.log('Selection comparison / ' + scenario);
+	const scenarios = models ? ['normal', 'cancel-A', 'fail-B'] : ['normal', 'draft', 'tests', 'revoked', 'replaced'];
+	for (const scenario of scenarios) {
+		console.log((models ? 'Model' : 'Selection') + ' comparison / ' + scenario);
 		if (scenario !== 'normal') {
 			await size(1250, 800, 'light');
 			await reselect(page, file);
@@ -203,14 +270,41 @@ export async function exerciseTurn({ page, workspace, report, proposal, selectio
 			await stage(side, 'send');
 			assert.deepEqual(report.requests, side === 'A' ? previousRequests : [...previousRequests, 'A']);
 			if (scenario === 'normal') { await capture('send-' + side); }
-			expect(side, await dialog.locator('.paging-full').textContent(), await dialog.locator('.paging-system').textContent());
+			if (models) { assert.ok((await dialog.innerText()).includes(side === 'A' ? 'gpt-5.2' : 'fixture-b')); }
+			expect(side, await dialog.locator('.paging-full').textContent(), await dialog.locator('.paging-system').textContent(), scenario);
+			issued.push(side);
 			await approved.click();
 			report.approvals.push('send-' + side);
+			if (scenario === 'cancel-A' && side === 'A') {
+				await waitForResult(() => issued.length === report.requests.length, 'the first request');
+				await dialog.locator('.paging-skip').click();
+				await waitForResult(() => report.cancelled, 'the first stream to close');
+				continue;
+			}
+			if (scenario === 'fail-B' && side === 'B') { continue; }
 			await stage(side, 'check');
 			const copies = await Promise.all(fresh().map(root => fs.readFile(path.join(root, example.file), 'utf8')));
-			assert.deepEqual(copies.sort(), [example.before, side === 'A' ? example.before : proposal('A')].sort());
+			assert.deepEqual(copies.sort(), [example.before, side === 'A' || scenario === 'cancel-A' ? example.before : proposal('A')].sort());
 			await approved.click();
 			report.approvals.push('check-' + side);
+		}
+		if (models) {
+			await modelResults(page, view, scenario, capture, selection, size);
+			assert.deepEqual(report.requests, issued);
+			if (scenario !== 'normal') {
+				await view.locator('.compare-close').click();
+				await view.waitFor({ state: 'hidden' });
+				await waitForResult(() => fresh().length === 1, 'release of the untouched copy');
+				const copy = fresh()[0];
+				const kept = scenario === 'cancel-A' ? 'B' : 'A';
+				assert.equal(await fs.readFile(path.join(copy, example.file), 'utf8'), proposal(kept));
+				assert.equal(await source(), example.before);
+				assert.deepEqual(await fs.readFile(path.join(workspace, '.git/index')), before);
+				retained.push(copy);
+				report.checks.push(scenario + ' leaves only the changed worktree for ' + kept + ', without a verdict or a global model change.');
+				continue;
+			}
+			report.checks.push('Two saved model IDs, the same selected bytes and prompt on the wire, independent timings and reported fixture usage. Missing fields remain unknown.');
 		}
 		await view.locator('.compare-preview').waitFor({ timeout: 60000 });
 		assert.deepEqual(report.requests, [...previousRequests, 'A', 'B']);

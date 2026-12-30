@@ -27,6 +27,7 @@ import { isSelectingAIModel } from '../common/modelSelection.js';
 import { getAICredentialTarget, getApprovedKeylessEndpoint, getUserAIConfiguration } from '../common/aiSecurityConfiguration.js';
 import { ModelConnectionError, modelEndpoint } from '../common/modelTransport.js';
 import { currentTeamBinding } from '../common/modelTeam.js';
+import { acceptAttemptRoute } from '../common/attemptModels.js';
 import { currentProjectBinding, type ProjectModelRoute } from '../common/projectModel.js';
 import { getAIReasoningEfforts, normalizeAIReasoningEffort } from '../common/aiReasoning.js';
 import type {
@@ -253,7 +254,9 @@ export class AIModelService extends Disposable implements IAIModelService {
 		const start = async () => {
 			const { teamModel: route, connection, model } = options;
 			const binding = route && currentTeamBinding(route);
-			if (!route || !binding || !model || model !== binding.modelId || options.projectModel !== undefined || options.singleTextComparison) {
+			if (!route || !binding || !model || model !== binding.modelId || options.projectModel !== undefined
+				|| options.singleTextComparison && (!connection || connection !== this._connection || !!tools.length || !options.onRequestTrace)
+				|| !acceptAttemptRoute(route, !!options.singleTextComparison)) {
 				throw unavailable();
 			}
 			const { apiType, endpoint } = binding;
