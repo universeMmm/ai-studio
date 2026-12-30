@@ -28,7 +28,7 @@ import { LocalChatSessionUri } from '../../chat/common/model/chatUri.js';
 
 /** Each step gets a fresh set of authorized reads and a single tool approval.
  * Only the fingerprint of an input crosses a checkpoint boundary. */
-export function createStepTools(accessor: ServicesAccessor, folder: IWorkspaceFolder, runId: string, signal: AbortSignal): Pick<WorkflowHost, 'execute' | 'reconcile'> {
+export function createStepTools(accessor: ServicesAccessor, folder: IWorkspaceFolder, runId: string, signal: AbortSignal, background = false): Pick<WorkflowHost, 'execute' | 'reconcile'> {
 	const files = accessor.get(IFileService);
 	const log = accessor.get(ILogService);
 	const diffs = accessor.get(IDiffRecorder);
@@ -40,8 +40,10 @@ export function createStepTools(accessor: ServicesAccessor, folder: IWorkspaceFo
 	const dialogs = accessor.get(IDialogService);
 	const instantiation = accessor.get(IInstantiationService);
 	const session = LocalChatSessionUri.forSession(runId);
+	let waiting = false;
 	const permit = async (message: string, detail: string) => {
 		if (signal.aborted) { return false; }
+		if (background) { waiting = true; return false; }
 		const result = await dialogs.confirm({ type: 'question', message, detail, primaryButton: '允许一次', cancelButton: '拒绝' });
 		return result.confirmed && !signal.aborted;
 	};
@@ -51,6 +53,9 @@ export function createStepTools(accessor: ServicesAccessor, folder: IWorkspaceFo
 	};
 
 	async function dispatch(step: WorkflowStep, input?: string, intent?: Parameters<WorkflowHost['execute']>[3]): Promise<WorkflowStepResult> {
+		// A timer authorizes a read-only inspection, never a tool approval.
+		// Leave the pending step for the user in the owning project's task list.
+		if (background && step.type !== 'read' && step.type !== 'check') { return { outcome: 'waiting' }; }
 		const callId = generateUuid();
 		const control = new AgentExecution(session.toString(), runId, () => {});
 		const source = new CancellationTokenSource();
@@ -69,7 +74,8 @@ export function createStepTools(accessor: ServicesAccessor, folder: IWorkspaceFo
 						request && await permit('允许工作流调用 ' + request.name + '？', request.detail) ? 'allow-once' : '',
 				}, edits);
 			if (step.type !== 'skill') {
-				return await executeWorkflowTool(executor, step, callId, approve, input, intent);
+				const result = await executeWorkflowTool(executor, step, callId, approve, input, intent);
+				return waiting ? { outcome: 'waiting' } : result;
 			}
 
 			// This is an explicit local skill read. A skill body cannot contribute

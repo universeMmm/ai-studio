@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { URI } from '../../../src/vs/base/common/uri.js';
 import { nativeFileOperation, normalizeFileRealpath, StudioFileDenied } from '../../../src/vs/platform/ai/browser/studioFileEdits.js';
 import { nativeFilePlatform, type NativeFileRequest } from '../../../src/vs/platform/ai/common/nativeFileRequest.js';
-import { physicalFile, samePhysicalFile } from '../../../src/vs/platform/ai/common/physicalFile.js';
+import { isWithinFileRoot, physicalFile, samePhysicalFile } from '../../../src/vs/platform/ai/common/physicalFile.js';
 import { isWindowsFileRelative, isWindowsFileRoot, sameWindowsFilePath } from '../../../src/vs/platform/ai/common/windowsFilePath.js';
 import { nativeFileHelperName } from '../../../src/vs/platform/ai/node/nativeFile.js';
 
@@ -59,6 +59,13 @@ suite('Windows native file path rules', () => {
 		assert.ok(root && file);
 		assert.equal(file.path, '/c:/workspace/乙/src/页面.ts');
 		const url = URI.file('C:\\workspace\\乙\\src\\页面.ts');
+		assert.equal(isWithinFileRoot(file, outer), true);
+		assert.equal(isWithinFileRoot(url, root), true);
+		assert.equal(isWithinFileRoot(url, URI.file('c:\\Workspace\\乙')), false);
+		assert.equal(isWithinFileRoot(url, URI.file('c:\\work')), false);
+		assert.equal(isWithinFileRoot(url.with({ query: 'x' }), outer), false);
+		assert.equal(isWithinFileRoot(url.with({ scheme: 'remote' }), outer), false);
+		assert.equal(isWithinFileRoot(URI.file('C:\\workspace\\..\\private.txt'), outer), false);
 		const provider = { realpath: async () => url.with({ path: 'C:\\workspace\\乙\\src\\页面.ts' }) };
 		assert.equal((await physicalFile(provider, url))?.path, file.path);
 		assert.equal(await samePhysicalFile(provider, url), true);

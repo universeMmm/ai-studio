@@ -50,7 +50,7 @@ async function run(script, readOnly = false, signal = new AbortController().sign
 	return withAICommandSandbox(command, workspace, [URI.file(workspace)], files, log, signal, readOnly, async (executable, args, sandboxConfig) => {
 		assert.match(args.at(-1), process.platform === 'win32' ? /wxc-exec\.exe/i : /sandbox-runtime/);
 		const result = await runAICommand({ command: executable, args, cwd: workspace, timeout: 15000, sandboxConfig }, signal);
-		if (process.platform === 'win32' && !report.checks.workspaceWrite && /CreateProcessW failed/.test(result.stderr)) {
+		if (process.platform === 'win32' && !report.checks.workspaceWrite && result.exitCode !== 0) {
 			// Diagnose only the first failed launch. Never retry the fixture or
 			// change its outcome. Every synthetic probe uses MXC with exactly the
 			// same file, environment and network policy as the rejected command.
@@ -59,15 +59,25 @@ async function run(script, readOnly = false, signal = new AbortController().sign
 			if (settings) {
 				const config = JSON.parse(await readFile(join(context.tempDir, settings), 'utf8'));
 				const runner = join(repo, 'node_modules', '@microsoft', 'mxc-sdk', 'bin', process.arch, 'wxc-exec.exe');
-				report.launchDiagnostics = { shellPresent: existsSync(executable), cwdPresent: existsSync(config.process.cwd) };
-				for (const [label, commandLine] of Object.entries({
-					shell: 'powershell.exe -NoProfile -NonInteractive -Command "exit 0"',
-					interpreter: 'cmd.exe /d /c exit 0',
-					node: '"' + process.execPath + '" --version',
-				})) {
+				report.launchDiagnostics = {
+					shellPresent: existsSync(executable), cwdPresent: existsSync(config.process.cwd), schema: config.version,
+					explicitContainer: config.processContainer?.name === config.containerId,
+					workspaceWritable: config.filesystem.readwritePaths.some(p => p.toLowerCase() === workspace.toLowerCase()),
+					nodePresent: existsSync(process.execPath), network: config.network.defaultPolicy,
+				};
+				const interpreter = join(process.env.SystemRoot, 'System32', 'cmd.exe') + ' /d /c exit 0';
+				for (const [label, commandLine, cwd] of [
+					['shell', 'powershell.exe -NoProfile -NonInteractive -Command "exit 0"', config.process.cwd],
+					['interpreter', interpreter, config.process.cwd],
+					['node', '"' + process.execPath + '" --version', config.process.cwd],
+					['temp', interpreter, context.tempDir],
+					['defaultDirectory', interpreter, undefined],
+				]) {
 					const probe = join(context.tempDir, label + '.json');
-					await writeFile(probe, JSON.stringify({ ...config, containerId: 'ai-studio-' + randomUUID(),
-						process: { ...config.process, commandLine } }), { flag: 'wx' });
+					const containerId = 'ai-studio-' + randomUUID();
+					await writeFile(probe, JSON.stringify({ ...config, containerId,
+						processContainer: { ...config.processContainer, name: containerId },
+						process: { ...config.process, commandLine, cwd } }), { flag: 'wx' });
 					const check = await runAICommand({ command: runner, args: [probe], cwd: workspace, timeout: 10000 }, signal);
 					report.launchDiagnostics[label] = { exitCode: check.exitCode, code: /0x[0-9A-F]{8}/i.exec(check.stderr)?.[0] };
 				}

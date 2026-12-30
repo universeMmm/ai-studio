@@ -1434,15 +1434,15 @@ class InspectorContent extends Disposable {
 			'aria-label': '项目工作流', 'data-status': status, 'data-focus': key,
 		}));
 		const heading = append(box, $('.studio-inspector-heading'));
-		append(heading, $('h3', {}, '项目工作流'));
+		append(heading, $('h3', {}, workflow.scheduledRunId ? '定时任务' : '项目工作流'));
 		const cancel = status === 'running';
 		if (cancel || status === 'paused' || status === 'cancelled' || status === 'review') {
-			const action = cancel ? 'cancel' : 'resume';
-			const label = cancel ? '取消运行' : status === 'review' ? '核对结果' : '继续运行';
+			const action = cancel ? 'cancel' : workflow.scheduledRunId ? 'schedules' : 'resume';
+			const label = cancel ? '取消运行' : workflow.scheduledRunId ? '查看计划' : status === 'review' ? '核对结果' : '继续运行';
 			const actionKey = key + ':' + action;
 			const button = this.action(heading, label, () => {
 				const current = this.workflows.current;
-				if (!button.isConnected || current?.status !== status || current.name !== workflow.name || current.project !== workflow.project) { return; }
+				if (!button.isConnected || current?.status !== status || current.scheduledRunId !== workflow.scheduledRunId || current.name !== workflow.name || current.project !== workflow.project) { return; }
 				void this.perform(actionKey, () => this.commands.executeCommand('aiStudio.workflow.' + action));
 			}, actionKey);
 			button.classList.add('studio-workflow-' + action);
@@ -1454,7 +1454,7 @@ class InspectorContent extends Disposable {
 		const details = this.disclosure(box, 'studio-workflow-details', key, summary => {
 			icon(summary, 'chevron-right');
 			append(summary, $('bdi.studio-workflow-name', { title: name }, name));
-			append(summary, $('span.studio-workflow-status', {}, workflowStatus[status]));
+			append(summary, $('span.studio-workflow-status', {}, workflow.scheduledRunId && status === 'paused' ? '等待审批' : workflowStatus[status]));
 			append(summary, $('bdi.studio-workflow-project', { title: project }, project));
 			append(summary, $('span.studio-workflow-progress', {}, $('span.studio-workflow-prefix', {}, '已完成 '), workflowProgress(workflow) + ' 步'));
 		});

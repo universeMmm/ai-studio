@@ -152,6 +152,7 @@ class StudioSessionNavigation extends Disposable {
 			{ label: localize('studio.models', "模型设置"), icon: Codicon.sparkle, command: 'chat.modelConfiguration.open' },
 			{ label: localize('studio.capabilities', "技能与连接"), icon: Codicon.extensions, command: 'aiStudio.capabilities.open' },
 			{ label: localize('studio.projectWorkflows', "项目工作流…"), icon: Codicon.listTree, command: 'aiStudio.workflow.open' },
+			{ label: localize('studio.schedules', "定时任务…"), icon: Codicon.clock, command: 'aiStudio.workflow.schedules' },
 			{ label: localize('studio.appearance', "切换深浅色"), icon: Codicon.colorMode, command: 'aiStudio.theme.toggle' },
 		]);
 		const searchToggle = dom.append(header, $('button.studio-nav-search-toggle', { type: 'button', title: localize('studio.searchSessions', "搜索会话"), 'aria-label': localize('studio.searchSessions', "搜索会话"), 'aria-expanded': 'false' }));

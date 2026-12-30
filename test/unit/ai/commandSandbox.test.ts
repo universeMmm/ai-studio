@@ -660,7 +660,12 @@ suite('AI command sandbox policy', () => {
 			assert.equal(command, 'powershell.exe'); assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command']);
 			const directory = await files.resolve(URI.file(context.tempDir));
 			const config = JSON.parse((await files.readFile(directory.children![0].resource)).value.toString());
-			assert.equal(config.network.defaultPolicy, 'block');
+			assert.equal(config.version, '0.5.0-alpha');
+			assert.deepEqual(config.network, { defaultPolicy: 'block', enforcementMode: 'capabilities' });
+			assert.deepEqual(config.processContainer.capabilities, []);
+			assert.equal(config.processContainer.name, config.containerId);
+			assert.deepEqual(config.ui, { disable: true, clipboard: 'none', injection: false });
+			assert.deepEqual(config.lifecycle, { destroyOnExit: true, preservePolicy: false });
 			assert.match(config.containerId, /^ai-studio-[a-f\d-]+$/);
 			assert.match(config.process.commandLine, /-NoProfile -NonInteractive -EncodedCommand /);
 			assert.equal(Buffer.from(config.process.commandLine.split(' ').at(-1), 'base64').toString('utf16le'), 'echo hello');

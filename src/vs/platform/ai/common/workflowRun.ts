@@ -27,7 +27,7 @@ export interface WorkflowCheckpoint {
 	readonly steps: WorkflowStepProgress[];
 }
 export interface WorkflowStepResult {
-	readonly outcome: 'success' | 'error' | 'denied' | 'cancelled' | 'unknown';
+	readonly outcome: 'success' | 'error' | 'denied' | 'cancelled' | 'unknown' | 'waiting';
 	readonly digest?: string;
 	readonly code?: 'studio.commandNotRun';
 }
@@ -199,11 +199,18 @@ export async function runWorkflow(definition: WorkflowDefinition, run: WorkflowC
 		} catch {
 			result = { outcome: progress.intent ? 'unknown' : signal.aborted ? 'cancelled' : 'error' };
 		}
+		if (result.outcome === 'waiting' && !progress.intent && !signal.aborted) {
+			// A scheduled step that needs a person has not been attempted. A
+			// restart must neither spend its retry budget nor imply approval.
+			progress.attempts--;
+			progress.status = 'pending';
+			return save('paused');
+		}
 		if (result.outcome === 'success' && digest(result.digest)
 			&& (!effect(step) || progress.intent && (step.type === 'command' || progress.intent.after === result.digest))) {
 			progress.status = 'completed';
 			progress.output = { kind: workflowOutputKind(step), fingerprint: result.digest };
-		} else if (progress.intent && (result.outcome === 'unknown' || result.outcome === 'success')) {
+		} else if (progress.intent && (result.outcome === 'unknown' || result.outcome === 'success' || result.outcome === 'waiting')) {
 			progress.status = 'review';
 			return save('review');
 		} else if (result.outcome === 'cancelled' || signal.aborted && !progress.intent) {

@@ -7,6 +7,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { launchDesktop } from '../ai-index/desktop.mjs';
+import { chooseNavigationItem } from './navigationMenu.mjs';
 import { workbenchFsPath } from './paths.mjs';
 
 const background = process.env.VSCODE_TEST_BACKGROUND === '1';
@@ -166,20 +167,7 @@ async function close() {
 }
 
 async function selectFile(file) {
-	await page.locator('.studio-nav-brand:visible').press('Enter');
-	const action = page.getByRole('menuitem', { name: '项目工作流…', exact: true });
-	await action.waitFor();
-	// Keep the menu's own list focus. Pointer movement from the title bar
-	// can otherwise dismiss a freshly opened keyboard menu on X11.
-	const menu = page.getByRole('menu', { name: 'AI Studio 菜单' });
-	await menu.waitFor();
-	await page.keyboard.press('Home');
-	const rows = menu.getByRole('menuitem');
-	const index = await rows.evaluateAll(nodes => nodes.findIndex(n => n.getAttribute('aria-label') === '项目工作流…'));
-	assert.ok(index >= 0);
-	for (let i = 0; i < index; i++) { await page.keyboard.press('ArrowDown'); }
-	await action.and(menu.locator('.focused')).waitFor();
-	await page.keyboard.press('Enter');
+	await chooseNavigationItem(page, '项目工作流…');
 	const picker = page.locator('.quick-input-widget:visible');
 	await picker.locator('.quick-input-title').filter({ hasText: '选择项目工作流' }).waitFor();
 	await picker.locator('.monaco-list-row:visible').filter({ hasText: file }).first().click();

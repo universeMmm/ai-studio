@@ -148,6 +148,13 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Compile desktop and built-in extensions
         run: npm run compile
+      # The gulp client build omits test/**. The two renderer suites also
+      # import test-only helpers and must use a test-inclusive client build.
+      - name: Transpile macOS client with renderer test modules
+        if: runner.os == 'macOS'
+        run: |
+          npm run transpile-client
+          test -s out/vs/workbench/test/common/utils.js
       - name: Prepare development Electron
         id: electron
         run: npm run electron
@@ -491,6 +498,14 @@ jobs:
         if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
         timeout-minutes: 8
         run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:workflows
+      - name: Test scheduled delivery, two windows, approval and restart
+        if: "!cancelled() && runner.os != 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: npm run test:ai:workflow-schedules
+      - name: Test Linux scheduled delivery, two windows, approval and restart
+        if: "!cancelled() && runner.os == 'Linux' && steps.electron.outcome == 'success'"
+        timeout-minutes: 6
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" npm run test:ai:workflow-schedules
       - name: Test empty workspace, approvals, blocked command, undo and restore
         if: "!cancelled() && runner.os == 'macOS' && steps.electron.outcome == 'success'"
         timeout-minutes: 6
@@ -752,6 +767,8 @@ jobs:
             .build/ai-background-tasks/*.png
             .build/ai-workflows/report.json
             .build/ai-workflows/*.png
+            .build/ai-workflow-schedules/report.json
+            .build/ai-workflow-schedules/*.png
             .build/ai-notebook/report.json
             .build/ai-notebook/*.png
             .build/ai-artifacts/report.json

@@ -45,7 +45,20 @@ export async function withAICommandSandbox<T>(command: string, cwd: string, root
 		// literal quote characters for a path that needs no escaping.
 		const executable = /\s/.test(context.shell) ? `"${context.shell}"` : context.shell;
 		const commandLine = `${executable} -NoProfile -NonInteractive -EncodedCommand ${encodeBase64(VSBuffer.wrap(bytes))}`;
-		return { ...createWindowsConfig({ ...options, command: commandLine, allowNetwork: false }), containerId };
+		// Match the process policy produced by our pinned MXC SDK for
+		// Windows. The legacy 0.4 terminal config can pass its OS check but
+		// fail to create even a system process on build 26100. No network
+		// capability, interactive desktop or uncontained retry is permitted.
+		const config = createWindowsConfig({ ...options, command: commandLine, allowNetwork: false });
+		return {
+			...config, version: '0.5.0-alpha', containerId,
+			processContainer: {
+				name: containerId, leastPrivilege: false, capabilities: [],
+				ui: { isolation: 'container', desktopSystemControl: false, systemSettings: 'none', ime: false },
+			},
+			network: { defaultPolicy: 'block', enforcementMode: 'capabilities' },
+			ui: { ...config.ui, disable: true },
+		};
 	};
 	const engine = new TerminalSandboxEngine({
 		getOS: async () => context.os,

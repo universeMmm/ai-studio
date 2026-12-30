@@ -94,7 +94,10 @@ export async function syntaxChunkFile(filePath: string, content: string, languag
 			const tree = parser.parse(content, null, { progressCallback: () => signal.aborted || performance.now() >= deadline });
 			try {
 				signal.throwIfAborted();
-				if (!tree || performance.now() >= deadline) { return undefined; }
+				// A host may deschedule a renderer just after parse returns.
+				// Only the in-parse progress check can cancel work. A complete
+				// tree is still valid after yielding to a busy host.
+				if (!tree) { return undefined; }
 				return syntaxChunks(filePath, content, languageId, tree.rootNode);
 			} finally {
 				tree?.delete();

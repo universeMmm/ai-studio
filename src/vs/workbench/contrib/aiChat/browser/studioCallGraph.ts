@@ -8,7 +8,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../base/common/resources.js';
+import { isEqual, joinPath, relativePath } from '../../../../base/common/resources.js';
 import type { URI } from '../../../../base/common/uri.js';
 import { Position } from '../../../../editor/common/core/position.js';
 import { Range, type IRange } from '../../../../editor/common/core/range.js';
@@ -19,7 +19,7 @@ import { IModelService } from '../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { syntaxChunkFile } from '../../../../platform/ai/browser/indexSyntax.js';
 import { isSensitiveFile } from '../../../../platform/ai/common/sensitiveFiles.js';
-import { physicalFile } from '../../../../platform/ai/common/physicalFile.js';
+import { isWithinFileRoot, physicalFile } from '../../../../platform/ai/common/physicalFile.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
@@ -160,7 +160,7 @@ export class StudioCallGraph extends Disposable {
 
 	private watch(root: URI): void {
 		const invalidate = this.invalidate;
-		const relevant = (uri: URI) => isEqualOrParent(uri, root) && (sourceFile.test(uri.path) || /\/(?:tsconfig[^/]*|jsconfig|package)\.json$/i.test(uri.path));
+		const relevant = (uri: URI) => isWithinFileRoot(uri, root) && (sourceFile.test(uri.path) || /\/(?:tsconfig[^/]*|jsconfig|package)\.json$/i.test(uri.path));
 		const listeners = this.watchers.add(new DisposableMap<ITextModel, IDisposable>());
 		const add = (model: ITextModel) => {
 			if (relevant(model.uri)) { listeners.set(model, model.onDidChangeContent(invalidate)); }
@@ -173,7 +173,7 @@ export class StudioCallGraph extends Disposable {
 		this.watchers.add(this.trust.onDidChangeTrust(invalidate));
 		this.watchers.add(this.files.onDidFilesChange(event => {
 			if (event.rawAdded.some(relevant) || event.rawUpdated.some(relevant)
-				|| event.rawDeleted.some(uri => isEqualOrParent(uri, root) || isEqualOrParent(root, uri))) { invalidate(); }
+				|| event.rawDeleted.some(uri => isWithinFileRoot(uri, root) || isWithinFileRoot(root, uri))) { invalidate(); }
 		}));
 	}
 
@@ -205,7 +205,7 @@ export class StudioCallGraph extends Disposable {
 
 	private inScope(root: URI, uri: URI): boolean {
 		if (uri.scheme !== Schemas.file || uri.authority || uri.query || uri.fragment || !sourceFile.test(uri.path)
-			|| !isEqual(this.workspace.getWorkspaceFolder(uri)?.uri, root) || !isEqualOrParent(uri, root)) { return false; }
+			|| !isEqual(this.workspace.getWorkspaceFolder(uri)?.uri, root) || !isWithinFileRoot(uri, root)) { return false; }
 		const relative = relativePath(root, uri);
 		return !!relative && !relative.startsWith('../') && !uri.path.includes('\\') && !isSensitiveFile(relative);
 	}

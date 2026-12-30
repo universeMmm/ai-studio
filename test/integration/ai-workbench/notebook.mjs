@@ -34,6 +34,9 @@ const note = '以工作日为单位。';
 // Keep the persisted fixture LF-only and compare the actual draft exactly.
 const draft = '草稿校验词 NOTEBOOK_LOCAL_DRAFT' + os.EOL + note;
 const correctedDraft = draft + os.EOL + '不含节假日。';
+// A typed draft retains the editor's EOL until the user approves the
+// proposal. NotebookEdit applies that exact LF-normalized preview.
+const acceptedDraft = correctedDraft.replace(/\r\n?/g, '\n');
 const inserted = 'days = [12, 15, 18]';
 const lines = source => source.split(/(?<=\n)/);
 const fixture = {
@@ -552,7 +555,7 @@ async function dirtyUpdate() {
 	await expectDraft(draft);
 	await decide(true);
 	await finish();
-	await expectDraft(correctedDraft);
+	await expectDraft(acceptedDraft);
 	assert.equal(await bytes(turn.file), original);
 	const item = await inspect();
 	await capture('draft-summary');
@@ -561,7 +564,7 @@ async function dirtyUpdate() {
 	assert.doesNotMatch(archive, /NOTEBOOK_LOCAL_DRAFT|OUTPUT_ONLY|CELL_METADATA_ONLY/);
 	assert.equal(await driver.evaluate(d => d.save()), true);
 	const saved = structuredClone(fixture);
-	saved.cells[2].source = lines(correctedDraft);
+	saved.cells[2].source = lines(acceptedDraft);
 	assert.deepEqual(JSON.parse(await bytes(turn.file)), saved);
 	const persisted = await driver.evaluate(d => d.state());
 	assert.equal(persisted.dirty, false);

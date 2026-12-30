@@ -13,7 +13,7 @@ import { localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { projectConfigPath } from '../../../../platform/ai/common/projectConfiguration.js';
 import { sameProjectFile } from '../../../../platform/ai/common/projectRules.js';
-import { isSensitiveFile } from '../../../../platform/ai/common/sensitiveFiles.js';
+import { validWorkflowPath as allowed, type ScheduledOutcome } from '../../../../platform/ai/common/workflowSchedule.js';
 import { parseWorkflow, workflowFingerprint, workflowSourceLimit, type WorkflowDefinition, type WorkflowStep } from '../../../../platform/ai/common/workflow.js';
 import { newWorkflowCheckpoint, restoreWorkflowCheckpoint, runWorkflow, type WorkflowCheckpoint, type WorkflowStatus, type WorkflowStepProgress } from '../../../../platform/ai/common/workflowRun.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -26,15 +26,18 @@ import { IQuickInputService, type IQuickPickItem } from '../../../../platform/qu
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService, type IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
 import { IWorkingCopyService } from '../../../services/workingCopy/common/workingCopyService.js';
+import { type ScheduledRun, StudioWorkflowSchedules } from './studioWorkflowSchedules.js';
 import { createStepTools } from './studioWorkflowTools.js';
 
 export interface StudioWorkflowView {
 	readonly name: string;
 	readonly project: string;
 	readonly status: WorkflowStatus;
+	readonly scheduledRunId?: string;
 	readonly steps: readonly {
 		readonly id: string;
 		readonly label: string;
@@ -51,6 +54,8 @@ export interface IStudioWorkflows {
 	readonly current: StudioWorkflowView | undefined;
 	readonly onDidChange: Event<void>;
 	open(resume: boolean): Promise<void>;
+	startSchedules(): void;
+	openSchedules(): Promise<void>;
 	discard(): Promise<void>;
 	cancel(): void;
 }
@@ -104,10 +109,8 @@ function view(source: Loaded, run: WorkflowCheckpoint): StudioWorkflowView {
 	};
 }
 
-function allowed(path: string): boolean {
-	return !isSensitiveFile(path) && !/[\\:\p{Cc}\p{Cf}]/u.test(path)
-		&& path.split('/').every(part => !!part && part !== '.' && part !== '..')
-		&& (/^\.ai-studio\/workflows\/[^/]+\.json$/i.test(path) || /\.workflow\.json$/i.test(path));
+function stepLabels(source: Loaded): string[] {
+	return source.definition.steps.map((step, index) => (index + 1) + '. ' + describe(step) + (step.when === 'failure' ? '（失败时）' : ''));
 }
 
 class StudioWorkflowService extends Disposable implements IStudioWorkflows {
@@ -118,6 +121,7 @@ class StudioWorkflowService extends Disposable implements IStudioWorkflows {
 	get current(): StudioWorkflowView | undefined { return this.snapshot; }
 
 	private active?: AbortController;
+	private schedules?: StudioWorkflowSchedules;
 	private revision = 0;
 
 	constructor(
@@ -246,6 +250,87 @@ class StudioWorkflowService extends Disposable implements IStudioWorkflows {
 		return undefined;
 	}
 
+	startSchedules(): void {
+		this.schedules ??= this._register(this.instantiation.createInstance(StudioWorkflowSchedules, {
+			busy: () => !!this.active,
+			select: async () => {
+				const selected = await this.select();
+				return selected && this.load(selected);
+			},
+			reload: target => this.load(target),
+			describe: stepLabels,
+			run: request => this.runScheduled(request),
+			cancel: id => { if (this.snapshot?.scheduledRunId === id) { this.cancel(); } },
+		}));
+	}
+
+	async openSchedules(): Promise<void> {
+		this.startSchedules();
+		await this.schedules!.open();
+	}
+
+	private async runScheduled({ plan, folder, manual, save }: ScheduledRun): Promise<Exclude<ScheduledOutcome, 'abandoned'> | undefined> {
+		if (this.active || !plan.active || !this.trust.isWorkspaceTrusted()) { return; }
+		const controller = this.active = new AbortController();
+		const { signal } = controller;
+		const revision = ++this.revision;
+		const { runId, checkpoint: saved } = plan.active;
+		try {
+			// A plan is a reference to a reviewed definition, not a cached copy.
+			// Never run new file contents under a previous scheduling decision.
+			const selected = { folder, path: plan.path };
+			const source = await this.load(selected).catch(() => undefined);
+			if (signal.aborted) { return; }
+			if (!source || source.fingerprint !== plan.fingerprint || source.definition.name !== plan.name) { return 'changed'; }
+			const { definition, fingerprint } = source;
+			const checkpoint = saved ? restoreWorkflowCheckpoint(saved, definition, fingerprint)
+				: { ...newWorkflowCheckpoint(definition, fingerprint), runId };
+			if (!checkpoint || checkpoint.runId !== runId) { throw new ExpectedError('定时任务记录不完整，无法继续。'); }
+			if (checkpoint.status === 'completed' || checkpoint.status === 'failed' || checkpoint.status === 'cancelled') {
+				// The previous renderer persisted the result, then exited before
+				// acknowledging delivery. Close it without repeating any step.
+				await save(checkpoint);
+				return checkpoint.status;
+			}
+			if (manual) {
+				if (checkpoint.steps.some((step, i) => step.status === 'review' && definition.steps[i].type === 'command')) {
+					throw new ExpectedError('命令缺少退出记录，请先核对结果。无法自动重复执行。');
+				}
+				const result = await this.dialogs.confirm({
+					message: '继续定时任务“' + definition.name + '”？', primaryButton: '继续',
+					detail: [folder.name + ' / ' + source.path, ...stepLabels(source), '', '将跳过已完成的步骤。编辑、新建和命令仍需逐次确认。'].join('\n'),
+				});
+				if (!result.confirmed || signal.aborted) { return; }
+				if ((await this.load(selected)).fingerprint !== fingerprint) { return 'changed'; }
+			}
+			if (signal.aborted) { return; }
+			const config = URI.joinPath(folder.uri, projectConfigPath);
+			const uri = URI.joinPath(folder.uri, source.path);
+			const listener = this.files.onDidFilesChange(event => {
+				if (event.contains(config) || event.contains(uri)) { controller.abort(); }
+			});
+			try {
+				const tools = this.instantiation.invokeFunction(createStepTools, folder, runId, signal, !manual);
+				if (manual) { await this.commands.executeCommand('aiStudio.openInspector', 'activity'); }
+				await runWorkflow(definition, checkpoint, { ...tools, save: async state => {
+					await save(state);
+					if (revision === this.revision) {
+						this.snapshot = { ...view(source, state), scheduledRunId: runId };
+						this.changed.fire();
+					}
+				} }, signal);
+				const status: WorkflowStatus = checkpoint.status;
+				return status === 'paused' || status === 'review' || status === 'running' ? undefined : status;
+			} finally { listener.dispose(); }
+		} catch (error) {
+			if (revision === this.revision && this.snapshot?.scheduledRunId === runId && this.snapshot.status === 'running') {
+				this.snapshot = { ...this.snapshot, status: 'review' };
+				this.changed.fire();
+			}
+			throw error;
+		} finally { this.active = undefined; }
+	}
+
 	cancel(): void { this.active?.abort(); }
 
 	async discard(): Promise<void> {
@@ -288,7 +373,7 @@ class StudioWorkflowService extends Disposable implements IStudioWorkflows {
 			if (resume && !canContinue) { throw new ExpectedError('工作流已结束、定义已变化或记录不完整，无法继续。'); }
 			const checkpoint = canContinue ? previous : newWorkflowCheckpoint(definition, fingerprint);
 			const replace = !canContinue && record && !['completed', 'failed'].includes(record.checkpoint.status);
-			const steps = definition.steps.map((s, index) => (index + 1) + '. ' + describe(s) + (s.when === 'failure' ? '（失败时）' : ''));
+			const steps = stepLabels(source);
 			if (checkpoint.steps.some((p, i) => p.status === 'review' && definition.steps[i].type === 'command')) {
 				this.notifications.warn('命令缺少退出记录，无法自动继续。请手动核对结果，再从命令面板选择“放弃上次工作流记录…”。');
 				return;
@@ -354,7 +439,13 @@ class StudioWorkflowService extends Disposable implements IStudioWorkflows {
 
 registerSingleton(IStudioWorkflows, StudioWorkflowService, InstantiationType.Delayed);
 
+class StudioScheduleStartup {
+	constructor(@IStudioWorkflows workflows: IStudioWorkflows) { workflows.startSchedules(); }
+}
+registerWorkbenchContribution2('workbench.contrib.aiStudio.schedules', StudioScheduleStartup, WorkbenchPhase.AfterRestored);
+
 for (const [action, title] of [
+	['schedules', localize2('studio.workflow.schedules', '定时任务…')],
 	['open', localize2('studio.workflow.open', '项目工作流…')],
 	['resume', localize2('studio.workflow.resume', '继续项目工作流')],
 	['cancel', localize2('studio.workflow.cancel', '取消运行项目工作流')],
@@ -364,6 +455,7 @@ for (const [action, title] of [
 		constructor() { super({ id: 'aiStudio.workflow.' + action, title, f1: true }); }
 		override run(accessor: ServicesAccessor): Promise<void> | void {
 			const service = accessor.get(IStudioWorkflows);
+			if (action === 'schedules') { return service.openSchedules(); }
 			return action === 'cancel' ? service.cancel() : action === 'discard' ? service.discard() : service.open(action === 'resume');
 		}
 	});

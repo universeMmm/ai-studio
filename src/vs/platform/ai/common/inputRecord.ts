@@ -7,7 +7,6 @@ import type { VSBuffer } from '../../../base/common/buffer.js';
 import { CancellationTokenSource, type CancellationToken } from '../../../base/common/cancellation.js';
 import { hash } from '../../../base/common/hash.js';
 import { toDisposable, type IDisposable } from '../../../base/common/lifecycle.js';
-import { isEqualOrParent } from '../../../base/common/resources.js';
 import type { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import type { AIMessage, AIRequestOptions, AIRequestTraceEvent, AITool } from './aiTypes.js';
@@ -19,6 +18,7 @@ import { type BuiltInInput, type prepareBuiltIns, submittedBuiltIns } from './bu
 import { type HistoryInputReceipt, prepareHistoryInput, validHistoryInput } from './historyInput.js';
 import { emptyLocalRuleScope, LocalRuleCapture, type LocalRuleProof, type LocalRuleReceipt, validLocalRules } from './localRuleInput.js';
 import { type ModelInputReceipt, prepareModelInput, validModelInput } from './modelInput.js';
+import { isWithinFileRoot } from './physicalFile.js';
 import { captureToolPolicy, type ToolPolicyReceipt, validToolPolicy } from './toolPolicyInput.js';
 import type { IConfigurationService } from '../../configuration/common/configuration.js';
 import type { ModelPlan } from './modelPlan.js';
@@ -1250,7 +1250,7 @@ export class InputRecorder extends InputAttemptRecorder {
 	document(source: InputSource, uri: URI, root: URI | undefined, range: InputRange, message?: AIMessage, span?: { offset: number; length: number }): void {
 		if (this.data.cancelled || this.publishedDocuments) { return; }
 		if (this.data.sources.length >= maxSources) { this.data.limited = true; return; }
-		if (uri.scheme !== 'file' || uri.query || uri.fragment || !root || !isEqualOrParent(uri, root) || isSensitiveFile(uri.fsPath)) {
+		if (uri.scheme !== 'file' || uri.query || uri.fragment || !root || !isWithinFileRoot(uri, root) || isSensitiveFile(uri.fsPath)) {
 			this.source({ kind: source.kind, treatment: source.treatment }, message);
 			return;
 		}

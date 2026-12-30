@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isWindows } from '../../../base/common/platform.js';
+import { isEqualOrParent } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 import type { IFileService } from '../../files/common/files.js';
 import { nativeFilePlatform } from './nativeFileRequest.js';
@@ -15,6 +16,17 @@ export function normalizeFileRealpath(resource: URI | undefined): URI | undefine
 	if (!isWindows || !nativeFilePlatform || !resource || resource.scheme !== 'file') { return resource; }
 	if (resource.authority || resource.query || resource.fragment || !isWindowsFileRoot(resource.fsPath)) { return undefined; }
 	return URI.file(resource.fsPath);
+}
+
+/** FileService, URI.file and language providers can spell the same Windows
+ * drive differently. Keep every component below the drive case-sensitive,
+ * including for containment tests made before a realpath lookup. */
+export function isWithinFileRoot(uri: URI, root: URI): boolean {
+	if (uri.scheme !== 'file' || root.scheme !== 'file') { return false; }
+	if (!isWindows) { return isEqualOrParent(uri, root); }
+	const file = normalizeFileRealpath(uri);
+	const folder = normalizeFileRealpath(root);
+	return !!file && !!folder && isEqualOrParent(file, folder);
 }
 
 // Only local physical identities are eligible for artifact, export and

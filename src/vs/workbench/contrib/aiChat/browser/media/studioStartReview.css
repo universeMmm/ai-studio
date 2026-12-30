@@ -343,19 +343,22 @@
 	}
 }
 
-/* Pair the four short repository facts in a short, wide team review.
+/* Pair the four short repository facts in a short, wide review.
    Keep the longer model, permission and comparison rows at full width. */
 @media (min-width: 580px) and (max-height: 540px) {
-	.monaco-workbench dialog.studio-start-review:has([data-part="team-tools"]):has(.studio-start-automatic) {
+	.monaco-workbench dialog.studio-start-review:is(:has([data-part="team-tools"]):has(.studio-start-automatic), :has(.studio-start-contents:not([hidden]))) {
 		width: min(536px, 100vw - 32px);
 	}
-	.studio-start-result:has(.studio-start-automatic) > dl:has([data-part="team-tools"]) {
+	.studio-start-result:has(.studio-start-automatic) > dl:has([data-part="team-tools"]),
+	.studio-start-review:has(.studio-start-contents:not([hidden])) .studio-start-result > dl:has([data-part="commit"]) {
 		grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
 	}
-	.studio-start-result:has(.studio-start-automatic) > dl:has([data-part="team-tools"]) > dt:is(:nth-of-type(2), :nth-of-type(4)) {
+	.studio-start-result:has(.studio-start-automatic) > dl:has([data-part="team-tools"]) > dt:is(:nth-of-type(2), :nth-of-type(4)),
+	.studio-start-review:has(.studio-start-contents:not([hidden])) .studio-start-result > dl:has([data-part="commit"]) > dt:is(:nth-of-type(2), :nth-of-type(4)) {
 		margin-inline-start: 14px;
 	}
-	.studio-start-result:has(.studio-start-automatic) > dl:has([data-part="team-tools"]) > dd:nth-of-type(n+5) {
+	.studio-start-result:has(.studio-start-automatic) > dl:has([data-part="team-tools"]) > dd:nth-of-type(n+5),
+	.studio-start-review:has(.studio-start-contents:not([hidden])) .studio-start-result > dl:has([data-part="commit"]) > dd:nth-of-type(n+5) {
 		grid-column: 2 / -1;
 	}
 }

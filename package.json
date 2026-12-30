@@ -30,6 +30,7 @@
     "test:ai:delegation": "node test/integration/ai-workbench/delegation.mjs",
     "test:ai:background-tasks": "node test/integration/ai-workbench/backgroundTasks.mjs",
     "test:ai:workflows": "node test/integration/ai-workbench/workflows.mjs",
+    "test:ai:workflow-schedules": "node test/integration/ai-workbench/workflowSchedules.mjs",
     "test:ai:journeys": "node test/integration/ai-workbench/journeys.mjs",
     "test:ai:notebook": "node test/integration/ai-workbench/notebook.mjs",
     "test:ai:artifacts": "node test/integration/ai-workbench/artifacts.mjs",

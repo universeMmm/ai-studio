@@ -36,6 +36,8 @@ import { captureGitInputs } from '../../platform/ai/node/gitBaseline.js';
 import { inspectTurnContents } from '../../platform/ai/node/turnContents.js';
 import { isVerifiableStart } from '../../platform/ai/common/turnContents.js';
 import { PagingWorkspaceStore } from '../../platform/ai/node/pagingWorkspaceStore.js';
+import { WorkflowScheduleStore } from '../../platform/ai/node/workflowScheduleStore.js';
+import type { ScheduleRequest } from '../../platform/ai/common/workflowSchedule.js';
 import type { PagingOperation } from '../../platform/ai/common/pagingWorkspace.js';
 import { isGitInputQueryList } from '../../platform/ai/common/gitInput.js';
 import { operateGlobalRule, operateWorkspaceFile } from '../../platform/ai/node/workspaceFile.js';
@@ -673,6 +675,15 @@ export class CodeApplication extends Disposable {
 					? (await this.workspaceManagement?.resolveLocalWorkspace(workspace.configPath))?.folders.map(folder => folder.uri) : undefined;
 			return roots && isCurrent() ? { sender, workspace: workspace.id, roots, isCurrent } : undefined;
 		};
+		const schedules = new WorkflowScheduleStore(join(this.environmentMainService.userDataPath, 'studio-workflow-schedules'));
+		validatedIpcMain.handle('vscode:ai-studio:workflowSchedule', async (event, root: string, profile: string, request: ScheduleRequest) => {
+			const current = await localScope(event);
+			const window = this.windowsMainService?.getWindowByWebContents(event.sender);
+			if (!current || !window || !window.profile || window.profile.id !== profile || typeof root !== 'string') {
+				return { ok: false, reason: 'scope' };
+			}
+			return schedules.request({ ...current, isCurrent: () => current.isCurrent() && window.profile?.id === profile }, root, profile, request);
+		});
 		const sessionWorktrees = new SessionWorktrees(join(this.environmentMainService.userDataPath, 'studio-worktrees'));
 		validatedIpcMain.handle('vscode:ai-studio:gitBaseline', async (event, id: string, workspace: string, root: string, queries: unknown, expectedRepository?: unknown, inspect?: unknown) => {
 			const denied = { baseline: { ok: false, reason: 'scope' }, matches: [] } as const;
